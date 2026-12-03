@@ -1,6 +1,6 @@
 {
     "name": "@bric/rex-history",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "description": "REX module for collecting browser history data via Chrome History API.",
     "keywords": [
         "extension",
