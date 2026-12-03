@@ -12,8 +12,8 @@ REX module for collecting web browsing history via the `chrome.history` API.
 
 - Queries browser history at configurable intervals
 - Records every visit with the address and title as Chrome reports them, and the registered domain
-- Tags each visit with categories from category lists (requires **rex-lists** module)
-- Optionally generates top-visited domain lists
+- Tags each visit with categories from category lists, when the extension supplies a category lookup
+- Optionally generates a top-visited domains list, when the extension supplies a list writer
 - Transmits data via webmunk-passive-data-kit
 
 ## Configuration
@@ -24,9 +24,7 @@ This module reads from the `history` section of the backend config.
 
 - `rex-history` reads its module configuration from rex-core (`REXConfiguration.history`).
 - It does **not** support a module-local configuration override key in storage.
-- Category matching (`category_lists`) uses list names from `history` config and resolves entries from the shared lists database (`@bric/rex-lists`).
-- The extension must import `@bric/rex-lists/service-worker`, which loads the `lists` section of the configuration into that database. Collection does not wait for the lists.
-- User edits made through `rex-lists-front-end` are immediately visible to category matching for those configured list names.
+- Category matching (`category_lists`) uses list names from `history` config and asks the extension's category lookup for each one. See [Category tagging](#category-tagging). Collection does not wait for the lists.
 
 ### Schema
 
@@ -60,7 +58,7 @@ This module reads from the `history` section of the backend config.
 
 ### Recorded fields
 
-Every visit produces a `rex-history-visit` record. Its `url`, `recorded_url` and `title` are what Chrome reports, and `domain` is the registered domain, or the host itself when the host has no registered domain (an IP address, `localhost`), or `not available` when the address has no host. A visit above `max_visits_per_url` is recorded as a `rex-history-visit-aggregate` record with the same fields. rex-history does not hide, shorten or replace any part of an address, and no list changes a record's address, title or domain. A record collected before its category lists have loaded has an empty `categories` list.
+Every visit produces a `rex-history-visit` record. Its `url`, `recorded_url` and `title` are what Chrome reports, and `domain` is the registered domain, or the host itself when the host has no registered domain (an IP address, `localhost`), or `not available` when the address has no host. A visit above `max_visits_per_url` is recorded as a `rex-history-visit-aggregate` record with the same fields. rex-history does not hide, shorten or replace any part of an address, and no list changes a record's address, title or domain. A record has an empty `categories` list when it was collected before its category lists loaded, or when the extension sets no category lookup.
 
 ### Category Lists (`category_lists`)
 
@@ -79,7 +77,33 @@ To keep less of an address, add a content processor that runs after collection. 
 
 ### List References
 
-The `category_lists` field references list names defined in the `lists` configuration section. See [rex-lists](https://github.com/bric-digital/rex-lists) for list format documentation.
+The `category_lists` and `top_domains_list_name` fields are list names. With rex-lists, they name lists in the `lists` configuration section. See [rex-lists](https://github.com/bric-digital/rex-lists) for list format documentation.
+
+## Category tagging
+
+rex-history does not read lists itself. Category tagging and the top domains list are off until the extension's service worker turns them on:
+
+- `setCategoryLookup(lookup, listsLoaded?)`: `lookup(url, listName)` returns the entry of the list `listName` that `url` matches, or `null`. The entry needs `pattern_type` and `metadata.category`. When a URL matches more than one configured list, the visit keeps the categories of the most specific matches. The optional `listsLoaded()` reports whether the lists have loaded, shown as `listsReady` in the module status.
+- `setTopDomainsWriter(writer)`: `writer(listName, entries)` replaces the generated entries of the list `listName` with `entries`.
+
+Without a lookup, every visit has an empty `categories` list, and if `category_lists` is set, rex-history logs one warning. Without a writer, the top domains list is not generated, and if `generate_top_domains` is set, rex-history logs one warning.
+
+With rex-lists:
+
+```typescript
+import { setCategoryLookup, setTopDomainsWriter } from '@bric/rex-history/service-worker'
+import { listsLoaded } from '@bric/rex-lists/service-worker'
+import { bulkCreateListEntries, deleteAllEntriesInList, matchDomainAgainstList } from '@bric/rex-lists'
+
+setCategoryLookup(matchDomainAgainstList, listsLoaded)
+
+setTopDomainsWriter(async (listName, entries) => {
+  await deleteAllEntriesInList(listName, 'generated')
+  await bulkCreateListEntries(entries)
+})
+```
+
+Importing `@bric/rex-lists/service-worker` also loads the `lists` section of the configuration into the lists database, and edits made through `rex-lists-front-end` are visible to the lookup right away.
 
 ## Messages
 
@@ -92,7 +116,7 @@ Restarts collection from the first-run starting point (`lookback_days` before th
 This module requires:
 
 - **[@bric/rex-core](https://github.com/bric-digital/rex-core)** - Core REX framework (required)
-- **[@bric/rex-lists](https://github.com/bric-digital/rex-lists)** - List storage, matching and loading of the `lists` configuration section (required). Import `@bric/rex-lists/service-worker` in the extension's service worker.
+- **[@bric/rex-lists](https://github.com/bric-digital/rex-lists)** - Not required. An extension that wants category tagging or the top domains list can build the lookup and writer from it; see [Category tagging](#category-tagging).
 - **[@bric/webmunk-passive-data-kit](https://github.com/bric-digital/webmunk-passive-data-kit)** - Data transmission (required for data upload)
 
 ## Installation
@@ -103,7 +127,6 @@ Add to your extension's `package.json` dependencies:
 {
   "dependencies": {
     "@bric/rex-core": "github:bric-digital/rex-core#main",
-    "@bric/rex-lists": "github:bric-digital/rex-lists#main",
     "@bric/webmunk-passive-data-kit": "github:bric-digital/webmunk-passive-data-kit#main",
     "@bric/rex-history": "github:bric-digital/rex-history#main"
   }
