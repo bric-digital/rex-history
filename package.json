@@ -37,8 +37,10 @@
     },
     "dependencies": {
         "@bric/rex-core": "github:bric-digital/rex-core#messaging-refactor",
-        "@bric/rex-lists": "github:bric-digital/rex-lists#messaging-refactor",
         "psl": "^1.9.0"
+    },
+    "devDependencies": {
+        "@bric/rex-lists": "github:bric-digital/rex-lists#messaging-refactor"
     },
     "allowScripts": {
         "esbuild@0.28.1": true

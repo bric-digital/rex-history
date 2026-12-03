@@ -8,8 +8,86 @@ import {
   type REXPersistentEventMessage,
   DateString
 } from '@bric/rex-core/types'
-import * as listUtils from '@bric/rex-lists'
-import { listsLoaded } from '@bric/rex-lists/service-worker'
+
+/**
+ * The entry of one category list that a URL matches. `pattern_type` ranks
+ * matches by specificity, and `metadata.category` is the category recorded.
+ */
+export interface CategoryListMatch {
+  pattern_type: string;
+  metadata?: { category?: unknown };
+}
+
+/**
+ * Supplied by the host extension: the entry of the list named `listName` that
+ * `url` matches, or null. rex-lists' `matchDomainAgainstList` fits.
+ */
+export type CategoryLookup = (url: string, listName: string) => Promise<CategoryListMatch | null>
+
+/**
+ * Supplied by the host extension: whether the category lists have loaded.
+ * Reported as `listsReady` in the module status. rex-lists' `listsLoaded` fits.
+ */
+export type ListsLoadedCheck = () => Promise<boolean>
+
+/**
+ * One entry of the generated top domains list, in the form rex-lists stores.
+ */
+export interface TopDomainEntry {
+  list_name: string;
+  pattern: string;
+  pattern_type: 'domain';
+  source: 'generated';
+  metadata: {
+    visit_count: number;
+    generated_at: number;
+  };
+}
+
+/**
+ * Supplied by the host extension: replaces the generated entries of the list
+ * named `listName` with `entries`.
+ */
+export type TopDomainsWriter = (listName: string, entries: TopDomainEntry[]) => Promise<void>
+
+function isIpAddress(hostname: string): boolean {
+  const isIpv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)
+  const isIpv6 = hostname.startsWith('[')
+
+  return isIpv4 || isIpv6
+}
+
+/**
+ * The registered domain of a URL, the host itself when the host has no
+ * registered domain, or '' when the URL cannot be parsed.
+ */
+function registeredDomainOf(url: string): string {
+  let hostname: string
+
+  try {
+    hostname = new URL(url).hostname
+  } catch {
+    return ''
+  }
+
+  if (isIpAddress(hostname)) {
+    return hostname
+  }
+
+  const parsed = psl.parse(hostname)
+
+  if (parsed.error !== undefined) {
+    return hostname
+  }
+
+  const domain = (parsed as psl.ParsedDomain).domain
+
+  if (domain === null || domain === undefined) {
+    return hostname
+  }
+
+  return domain
+}
 
 /**
  * The payload of a rex-history-visit record. Times are milliseconds since the
@@ -217,6 +295,13 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
 
   private recordAllUrls:boolean = false
 
+  private categoryLookup: CategoryLookup | null = null
+  private listsLoadedCheck: ListsLoadedCheck | null = null
+  private missingCategoryLookupWarned = false
+
+  private topDomainsWriter: TopDomainsWriter | null = null
+  private missingTopDomainsWriterWarned = false
+
   constructor() {
     super()
   }
@@ -242,14 +327,6 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
 
   async setup() {
     console.log('[rex-history/service-worker] Setting up history collection module')
-
-    // Initialize list database
-    try {
-      await listUtils.initializeListDatabase()
-      console.log('[rex-history] List database initialized')
-    } catch (error) {
-      console.error('[rex-history] Failed to initialize list database:', error)
-    }
 
     // React to configuration updates (e.g., after identifier is set and remote config is fetched).
     // This ensures periodic collection turns on once history config becomes available AND identifier is set.
@@ -372,9 +449,22 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
 
     if (hasCategoryLists === false) {
       this.status.listsReady = true
+    } else if (this.categoryLookup === null) {
+      this.status.listsReady = false
+    } else if (this.listsLoadedCheck === null) {
+      this.status.listsReady = true
     } else {
-      this.status.listsReady = await listsLoaded()
+      this.status.listsReady = await this.listsLoadedCheck()
     }
+  }
+
+  setCategoryLookup(lookup: CategoryLookup, listsLoaded?: ListsLoadedCheck): void {
+    this.categoryLookup = lookup
+    this.listsLoadedCheck = listsLoaded ?? null
+  }
+
+  setTopDomainsWriter(writer: TopDomainsWriter): void {
+    this.topDomainsWriter = writer
   }
 
   async setupAlarm() {
@@ -1175,7 +1265,7 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
    * has no host or cannot be parsed. Never throws.
    */
   private safeRegisteredDomain(url: string): string {
-    const registeredDomain = listUtils.registeredDomainOf(url)
+    const registeredDomain = registeredDomainOf(url)
 
     if (registeredDomain === '') {
       return 'not available'
@@ -1261,12 +1351,19 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
   async categorizeUrl(url: string): Promise<string[]> {
     if (!this.config || !this.config.category_lists) return []
 
+    const lookup = this.categoryLookup
+
+    if (lookup === null) {
+      this.warnMissingCategoryLookup()
+      return []
+    }
+
     // Collect all matches with their pattern types
     const matches: Array<{ category: string; pattern_type: string }> = []
 
     for (const listName of this.config.category_lists) {
       try {
-        const match = await listUtils.matchDomainAgainstList(url, listName)
+        const match = await lookup(url, listName)
         if (match && match.metadata?.category) {
           matches.push({
             category: match.metadata.category as string,
@@ -1302,8 +1399,29 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
     return categories
   }
 
+  private warnMissingCategoryLookup(): void {
+    if (this.missingCategoryLookupWarned || this.config?.category_lists.length === 0) return
+
+    this.missingCategoryLookupWarned = true
+    console.warn('[rex-history] category_lists is configured, but no category lookup is set: visits are recorded without categories. Call setCategoryLookup from the extension service worker.')
+  }
+
+  private warnMissingTopDomainsWriter(): void {
+    if (this.missingTopDomainsWriterWarned) return
+
+    this.missingTopDomainsWriterWarned = true
+    console.warn('[rex-history] generate_top_domains is configured, but no top domains writer is set: the list is not generated. Call setTopDomainsWriter from the extension service worker.')
+  }
+
   async generateTopDomainsList() {
     if (!this.config) return
+
+    const writer = this.topDomainsWriter
+
+    if (writer === null) {
+      this.warnMissingTopDomainsWriter()
+      return
+    }
 
     console.log('[rex-history] Generating top domains list')
 
@@ -1343,22 +1461,18 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
         .sort((a, b) => b[1] - a[1])
         .slice(0, this.config.top_domains_count)
 
-      // Clear existing list
-      await listUtils.deleteAllEntriesInList(this.config.top_domains_list_name, 'generated')
-
-      // Create new entries
-      const entries = sortedDomains.map(([domain, count]) => ({
+      const entries: TopDomainEntry[] = sortedDomains.map(([domain, count]) => ({
         list_name: this.config!.top_domains_list_name,
         pattern: domain,
-        pattern_type: 'domain' as const,
-        source: 'generated' as const,
+        pattern_type: 'domain',
+        source: 'generated',
         metadata: {
           visit_count: count,
           generated_at: Date.now()
         }
       }))
 
-      await listUtils.bulkCreateListEntries(entries)
+      await writer(this.config.top_domains_list_name, entries)
 
       console.log(`[rex-history] Generated top ${sortedDomains.length} domains`)
     } catch {
@@ -1505,5 +1619,21 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
 const plugin = new HistoryServiceWorkerModule()
 
 registerREXModule(plugin)
+
+/**
+ * Turns on category tagging. Without a lookup, visits carry an empty
+ * `categories` list.
+ */
+export function setCategoryLookup(lookup: CategoryLookup, listsLoaded?: ListsLoadedCheck): void {
+  plugin.setCategoryLookup(lookup, listsLoaded)
+}
+
+/**
+ * Turns on writing the generated top domains list. Without a writer, the list
+ * is not generated.
+ */
+export function setTopDomainsWriter(writer: TopDomainsWriter): void {
+  plugin.setTopDomainsWriter(writer)
+}
 
 export default plugin

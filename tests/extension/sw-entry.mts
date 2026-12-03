@@ -10,8 +10,11 @@
  */
 import rexCorePlugin, { registerREXModule, REXServiceWorkerModule } from '@bric/rex-core/service-worker'
 import type { REXMessage, REXMessageResponse, REXPersistentEventMessage } from '@bric/rex-core/types'
-import historyPlugin from '../../src/service-worker.mjs'  // side-effect: registerREXModule(plugin) + setup()
-import listsPlugin from '@bric/rex-lists/service-worker'  // side-effect: loads the lists section of configuration
+import historyPlugin, { setCategoryLookup } from '../../src/service-worker.mjs'  // side-effect: registerREXModule(plugin) + setup()
+import listsPlugin, { listsLoaded } from '@bric/rex-lists/service-worker'  // side-effect: loads the lists section of configuration
+import { matchDomainAgainstList } from '@bric/rex-lists'
+
+setCategoryLookup(matchDomainAgainstList, listsLoaded)
 
 // Enable message routing (the minimum subset of rexCorePlugin.setup() needed for tests).
 // This lets chrome.runtime.sendMessage calls from extension pages reach the history module.

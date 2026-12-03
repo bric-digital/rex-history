@@ -319,6 +319,10 @@ test.describe('HistoryServiceWorkerModule — Category lists not loaded', () => 
 
   test('a visit is still recorded, with no categories, when its category list has not loaded', async ({ page }) => {
     const now = Date.now()
+    await page.evaluate(() => {
+      const w = window as any
+      w.__setCategoryLookup(w.__listUtils.matchDomainAgainstList)
+    })
     await seedConfigAndIdentifier(page, { category_lists: ['social-media-categories'] })
     await page.evaluate(async () => {
       await window.chrome.storage.local.set(
@@ -345,6 +349,135 @@ test.describe('HistoryServiceWorkerModule — Category lists not loaded', () => 
     expect(events).toHaveLength(1)
     expect(events[0]!.url).toBe('https://www.facebook.com/profile')
     expect(events[0]!.categories).toEqual([])
+  })
+})
+
+/** Seed config and identifier, store them, and wait for the module to load the config. */
+async function loadConfig(page: import('@playwright/test').Page, overrides: Record<string, unknown>) {
+  await seedConfigAndIdentifier(page, overrides)
+  await page.evaluate(async () => {
+    await window.chrome.storage.local.set(
+      (window as any).chrome.storage.local._data
+    )
+  })
+  await page.waitForFunction(
+    () =>
+      (window as any).chrome.storage.local._data.webmunkHistoryStatus?.configSource === 'server',
+    { timeout: 5_000 }
+  )
+}
+
+/** Run one collection and return the rex-history-visit records it sent. */
+async function collectVisits(page: import('@playwright/test').Page): Promise<Record<string, unknown>[]> {
+  await page.evaluate(() => { (window as any).__capturedEvents = [] })
+  await page.evaluate(() => { window.triggerAlarm('rex-history-collection') })
+  await waitForCollectionComplete(page)
+
+  return page.evaluate(
+    () =>
+      ((window as any).__capturedEvents as Record<string, unknown>[]).filter(
+        (e) => e.name === 'rex-history-visit'
+      )
+  )
+}
+
+test.describe('HistoryServiceWorkerModule: category lookup supplied by the host', () => {
+  test('without a lookup, a visit matching a loaded category list has no categories, and one warning is logged', async ({ page }) => {
+    const warnings: string[] = []
+    page.on('console', (message) => {
+      if (message.type() === 'warning' && message.text().includes('no category lookup')) {
+        warnings.push(message.text())
+      }
+    })
+
+    await page.goto('/test-page.html')
+    await waitForModuleSetup(page)
+    await page.evaluate(async () => {
+      await (window as any).__listUtils.createListEntry({
+        list_name: 'social-categories',
+        pattern: 'facebook.com',
+        pattern_type: 'domain',
+        source: 'backend',
+        metadata: { category: 'social' }
+      })
+    })
+    await loadConfig(page, { category_lists: ['social-categories'] })
+
+    const now = Date.now()
+    await addHistoryItem(page, 'https://www.facebook.com/one', 'One', now - 900)
+    await addHistoryItem(page, 'https://www.facebook.com/two', 'Two', now - 800)
+    const events = await collectVisits(page)
+
+    expect(events).toHaveLength(2)
+    expect(events.map((e) => e.categories)).toEqual([[], []])
+    expect(warnings).toHaveLength(1)
+
+    const status = await page.evaluate(() => (window as any).chrome.storage.local._data.webmunkHistoryStatus)
+    expect(status.listsReady).toBe(false)
+  })
+
+  test('with a lookup, a visit is tagged with the categories of its most specific match', async ({ page }) => {
+    await page.goto('/test-page.html')
+    await waitForModuleSetup(page)
+    await page.evaluate(() => {
+      const matches: Record<string, unknown> = {
+        'broad-list': { pattern_type: 'domain', metadata: { category: 'broad' } },
+        'exact-list': { pattern_type: 'exact_url', metadata: { category: 'exact' } },
+        'empty-list': null
+      }
+      ;(window as any).__setCategoryLookup(async (_url: string, listName: string) => matches[listName])
+    })
+    await loadConfig(page, { category_lists: ['broad-list', 'exact-list', 'empty-list'] })
+
+    await addHistoryItem(page, 'https://www.example.com/page', 'Page', Date.now() - 500)
+    const events = await collectVisits(page)
+
+    expect(events).toHaveLength(1)
+    expect(events[0]!.categories).toEqual(['exact'])
+  })
+})
+
+test.describe('HistoryServiceWorkerModule: top domains writer supplied by the host', () => {
+  test('a completed collection hands the top domains list to the writer', async ({ page }) => {
+    await page.goto('/test-page.html')
+    await waitForModuleSetup(page)
+    await page.evaluate(() => {
+      const w = window as any
+      w.__writtenTopDomains = []
+      w.__setTopDomainsWriter(async (listName: string, entries: unknown[]) => {
+        w.__writtenTopDomains.push({ listName, entries })
+      })
+    })
+    await loadConfig(page, { generate_top_domains: true, top_domains_count: 1 })
+
+    const now = Date.now()
+    await addHistoryItem(page, 'https://www.example.com/a', 'A', now - 900)
+    await addHistoryItem(page, 'https://news.example.com/b', 'B', now - 800)
+    await addHistoryItem(page, 'https://www.other.org/c', 'C', now - 700)
+    await collectVisits(page)
+
+    const written = await page.evaluate(() => (window as any).__writtenTopDomains)
+    expect(written).toHaveLength(1)
+    expect(written[0].listName).toBe('top-domains')
+    expect(written[0].entries).toHaveLength(1)
+    expect(written[0].entries[0]).toMatchObject({
+      list_name: 'top-domains',
+      pattern: 'example.com',
+      pattern_type: 'domain',
+      source: 'generated',
+      metadata: { visit_count: 2 }
+    })
+  })
+
+  test('without a writer, collection still completes and records visits', async ({ page }) => {
+    await page.goto('/test-page.html')
+    await waitForModuleSetup(page)
+    await loadConfig(page, { generate_top_domains: true })
+
+    await addHistoryItem(page, 'https://www.example.com/a', 'A', Date.now() - 500)
+    const events = await collectVisits(page)
+
+    expect(events).toHaveLength(1)
   })
 })
 
