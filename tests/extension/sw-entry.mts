@@ -9,6 +9,7 @@
  * within the service worker evaluation context.
  */
 import rexCorePlugin, { registerREXModule, REXServiceWorkerModule } from '@bric/rex-core/service-worker'
+import type { REXMessage, REXMessageResponse, REXPersistentEventMessage } from '@bric/rex-core/types'
 import historyPlugin from '../../src/service-worker.mjs'  // side-effect: registerREXModule(plugin) + setup()
 import listsPlugin from '@bric/rex-lists/service-worker'  // side-effect: loads the lists section of configuration
 
@@ -20,6 +21,23 @@ chrome.runtime.onMessage.addListener(rexCorePlugin.handleMessage)
 const g = globalThis as any
 
 /**
+ * Records each persistEvent message in __capturedMessages, and in
+ * __capturedEvents as the flat record a storage module builds from it:
+ * name, date (milliseconds) and the payload fields.
+ */
+function captureEvent(message: REXPersistentEventMessage): void {
+  const messages = g.__capturedMessages
+  if (Array.isArray(messages)) {
+    messages.push(message)
+  }
+
+  const events = g.__capturedEvents
+  if (Array.isArray(events)) {
+    events.push({ name: message.name, date: message.when.timestamp(), ...message.payload })
+  }
+}
+
+/**
  * Captures all events dispatched by the history module for test assertions.
  * Tests reset the array with:
  *   await sw.evaluate(() => { self.__capturedEvents = [] })
@@ -27,16 +45,17 @@ const g = globalThis as any
 class EventCaptureModule extends REXServiceWorkerModule {
   moduleName(): string { return 'EventCapture' }
   override setup(): void { /* intentional no-op */ }
-  override handleMessage(_msg: unknown, _sender: unknown, _sendResponse: (r: unknown) => void): boolean { return false }
-  override logEvent(event: object): void {
-    const arr = g.__capturedEvents
-    if (Array.isArray(arr)) {
-      arr.push(event)
+  override handleMessage(message: REXMessage, _sender: unknown, _sendResponse: (r: unknown) => void): boolean {
+    if (message.messageType === 'persistEvent') {
+      captureEvent(message as REXPersistentEventMessage)
     }
+
+    return false
   }
 }
 
 g.__capturedEvents = []
+g.__capturedMessages = []
 g.__historyPlugin = historyPlugin
 g.__listsPlugin = listsPlugin
 g.__updateConfiguration = rexCorePlugin.updateConfiguration
@@ -51,7 +70,12 @@ registerREXModule(new EventCaptureModule())
  *     await self.__testSendMessage({ messageType: 'getHistoryStatus' })
  *   )
  */
-g.__testSendMessage = (message: Record<string, unknown>): Promise<unknown> =>
+g.__testSendMessage = (message: REXMessage): Promise<REXMessageResponse[]> =>
   new Promise((resolve) => {
-    rexCorePlugin.handleMessage(message, {}, resolve)
+    rexCorePlugin.handleMessage(message, null, resolve)
   })
+
+// The rex-history entry of the reply to a message.
+g.__historyReply = (message: REXMessage): Promise<REXMessageResponse | undefined> =>
+  g.__testSendMessage(message).then((responses: REXMessageResponse[]) =>
+    responses.find((response) => response.handler === 'rex-history'))

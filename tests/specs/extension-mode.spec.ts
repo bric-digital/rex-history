@@ -156,10 +156,10 @@ test.describe('HistoryServiceWorkerModule — real extension', () => {
 
   test('getHistoryStatus message returns current module status', async () => {
     const response = await serviceWorker.evaluate(async () => {
-      return await (self as any).__testSendMessage({ messageType: 'getHistoryStatus' }) // eslint-disable-line @typescript-eslint/no-explicit-any
+      return await (self as any).__historyReply({ messageType: 'getHistoryStatus' }) // eslint-disable-line @typescript-eslint/no-explicit-any
     })
     expect(response).toBeTruthy()
-    expect(response.isCollecting).toBe(false)
+    expect(response.status.isCollecting).toBe(false)
   })
 
   // -------------------------------------------------------------------------
@@ -420,15 +420,15 @@ test.describe('HistoryServiceWorkerModule — real extension', () => {
     await prepareManualHistoryCollection(serviceWorker)
 
     const seed = await serviceWorker.evaluate(async (installTime) => {
-      const original = await chrome.storage.local.get('rexInstallTime')
-      await chrome.storage.local.set({ rexInstallTime: installTime })
+      const original = await chrome.storage.local.get('rexInstallTimestamp')
+      await chrome.storage.local.set({ rexInstallTimestamp: installTime })
       try {
         return await (self as any).__historyPlugin.getLastFetchTime() // eslint-disable-line @typescript-eslint/no-explicit-any
       } finally {
-        if (original.rexInstallTime === undefined) {
-          await chrome.storage.local.remove('rexInstallTime')
+        if (original.rexInstallTimestamp === undefined) {
+          await chrome.storage.local.remove('rexInstallTimestamp')
         } else {
-          await chrome.storage.local.set({ rexInstallTime: original.rexInstallTime })
+          await chrome.storage.local.set({ rexInstallTimestamp: original.rexInstallTimestamp })
         }
       }
     }, installTime)
@@ -442,7 +442,7 @@ test.describe('HistoryServiceWorkerModule — real extension', () => {
 
   test('getOldestHistoryAge returns a finite age in seconds based on real chrome.history', async () => {
     const response = await serviceWorker.evaluate(async () => {
-      return await (self as any).__testSendMessage({ messageType: 'getOldestHistoryAge' }) // eslint-disable-line @typescript-eslint/no-explicit-any
+      return await (self as any).__historyReply({ messageType: 'getOldestHistoryAge' }) // eslint-disable-line @typescript-eslint/no-explicit-any
     })
 
     expect(response).toBeTruthy()

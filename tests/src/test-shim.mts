@@ -8,15 +8,34 @@
  * chrome mock has been defined on window.
  */
 import rexCorePlugin, { registerREXModule, REXServiceWorkerModule } from '@bric/rex-core/service-worker'
+import type { REXMessage, REXMessageResponse, REXPersistentEventMessage } from '@bric/rex-core/types'
 import * as listUtils from '@bric/rex-lists'
 import historyPlugin from '../../src/service-worker.mjs'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const g = globalThis as any
 
-// Set up event capture array. Populated by EventCaptureModule.logEvent.
+// Set up event capture arrays. Populated by captureEvent.
 // Tests reset this with: page.evaluate(() => { window.__capturedEvents = [] })
 g.__capturedEvents = []
+g.__capturedMessages = []
+
+/**
+ * Records each persistEvent message in __capturedMessages, and in
+ * __capturedEvents as the flat record a storage module builds from it:
+ * name, date (milliseconds) and the payload fields.
+ */
+function captureEvent(message: REXPersistentEventMessage): void {
+  const messages = g.__capturedMessages
+  if (Array.isArray(messages)) {
+    messages.push(message)
+  }
+
+  const events = g.__capturedEvents
+  if (Array.isArray(events)) {
+    events.push({ name: message.name, date: message.when.timestamp(), ...message.payload })
+  }
+}
 
 /**
  * Captures all events dispatched by the history module for test assertions.
@@ -24,14 +43,12 @@ g.__capturedEvents = []
 class EventCaptureModule extends REXServiceWorkerModule {
   moduleName(): string { return 'EventCapture' }
   override setup(): void { /* intentional no-op */ }
-  override handleMessage(_msg: unknown, _sender: unknown, _sendResponse: (r: unknown) => void): boolean { return false }
-  override logEvent(event: object): void {
-    // Always push into whichever array is currently assigned to __capturedEvents,
-    // so that tests can reset by assigning a new array.
-    const arr = g.__capturedEvents
-    if (Array.isArray(arr)) {
-      arr.push(event)
+  override handleMessage(message: REXMessage, _sender: unknown, _sendResponse: (r: unknown) => void): boolean {
+    if (message.messageType === 'persistEvent') {
+      captureEvent(message as REXPersistentEventMessage)
     }
+
+    return false
   }
 }
 
@@ -49,9 +66,16 @@ g.__listUtils = listUtils
 //
 // Usage in tests:
 //   const response = await page.evaluate(() => window.__sendMessage({ messageType: 'getHistoryStatus' }))
-g.__sendMessage = (message: Record<string, unknown>): Promise<unknown> => {
+g.__sendMessage = (message: REXMessage): Promise<REXMessageResponse[]> => {
   return new Promise((resolve) => {
-    rexCorePlugin.handleMessage(message, {}, resolve)
+    rexCorePlugin.handleMessage(message, null, resolve)
+  })
+}
+
+// The rex-history entry of the reply to a message.
+g.__historyReply = (message: REXMessage): Promise<REXMessageResponse | undefined> => {
+  return g.__sendMessage(message).then((responses: REXMessageResponse[]) => {
+    return responses.find((response) => response.handler === 'rex-history')
   })
 }
 

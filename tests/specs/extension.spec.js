@@ -175,7 +175,7 @@ test.describe('History Extension - Configuration Display', () => {
 
   test('should display configuration values', async ({ page }) => {
     await page.evaluate(async () => {
-      // Mock the fetchConfiguration message response
+      // Mock the configuration in the waitForConfiguration reply
       window.mockConfigResponse = {
         history: {
           collection_interval_minutes: 60,
@@ -297,9 +297,9 @@ test.describe('History Extension - User Interactions', () => {
       window.chrome.runtime.sendMessage = async (message) => {
         if (message.messageType === 'triggerHistoryCollection') {
           window.collectionTriggered = true;
-          return { success: true };
+          return [{ messageType: message.messageType, handler: 'rex-history', outcome: 'success' }];
         }
-        return { success: false };
+        return [];
       };
     });
 
@@ -316,10 +316,10 @@ test.describe('History Extension - User Interactions', () => {
         if (message.messageType === 'triggerHistoryCollection') {
           // Simulate long-running collection
           return new Promise(resolve => {
-            setTimeout(() => resolve({ success: true }), 500);
+            setTimeout(() => resolve([{ messageType: message.messageType, handler: 'rex-history', outcome: 'success' }]), 500);
           });
         }
-        return { success: false };
+        return [];
       };
     });
 

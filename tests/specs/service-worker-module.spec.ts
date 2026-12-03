@@ -180,20 +180,20 @@ test.describe('HistoryServiceWorkerModule — Message Handling', () => {
 
   test('getHistoryStatus returns the current module status', async ({ page }) => {
     const response = await page.evaluate(
-      () => (window as any).__sendMessage({ messageType: 'getHistoryStatus' })
+      () => (window as any).__historyReply({ messageType: 'getHistoryStatus' })
     )
     expect(response).toBeTruthy()
-    expect(response.isCollecting).toBe(false)
+    expect(response.status.isCollecting).toBe(false)
   })
 
   test('triggerHistoryCollection returns success (no identifier → resolves cleanly)', async ({ page }) => {
     // Without an identifier the module exits the collection promise chain safely.
     const response = await page.evaluate(
-      () => (window as any).__sendMessage({ messageType: 'triggerHistoryCollection' })
+      () => (window as any).__historyReply({ messageType: 'triggerHistoryCollection' })
     )
     // The module resolves with success once the collect promise chain settles.
     expect(response).toBeTruthy()
-    expect(response.success).toBe(true)
+    expect(response.outcome).toBe('success')
   })
 })
 
@@ -274,6 +274,41 @@ test.describe('HistoryServiceWorkerModule — URL Filtering (shouldSkipUrl)', ()
     expect(urls).toContain('https://www.example.com')
     expect(urls).toContain('http://another.example.org/path')
   })
+
+  test('a visit is sent as a persistEvent message timed at the visit', async ({ page }) => {
+    const visitTime = Date.now() - 3000
+
+    await addHistoryItem(page, 'https://www.example.com/persisted', 'Persisted', visitTime)
+
+    await page.evaluate(() => { (window as any).__capturedMessages = [] })
+    await page.evaluate(() => { window.triggerAlarm('rex-history-collection') })
+    await waitForCollectionComplete(page)
+
+    const sent = await page.evaluate(() => {
+      const messages = (window as any).__capturedMessages as any[]
+      const visit = messages.find((m) => m.name === 'rex-history-visit' && m.payload.url === 'https://www.example.com/persisted')
+
+      if (visit === undefined) {
+        return null
+      }
+
+      return {
+        messageType: visit.messageType,
+        source: visit.source,
+        when: visit.when.timestamp(),
+        payloadKeys: Object.keys(visit.payload),
+        visitTime: visit.payload.visit_time
+      }
+    })
+
+    expect(sent).not.toBeNull()
+    expect(sent!.messageType).toBe('persistEvent')
+    expect(sent!.source).toBe('rex-history')
+    expect(sent!.when).toBe(visitTime)
+    expect(sent!.visitTime).toBe(visitTime)
+    expect(sent!.payloadKeys).not.toContain('name')
+    expect(sent!.payloadKeys).not.toContain('date')
+  })
 })
 
 test.describe('HistoryServiceWorkerModule — Category lists not loaded', () => {
@@ -335,7 +370,7 @@ test.describe('HistoryServiceWorkerModule — getOldestHistoryAge Message', () =
     await page.evaluate(() => { (window as any).chrome.history._items = [] })
 
     const response = await page.evaluate(
-      () => (window as any).__sendMessage({ messageType: 'getOldestHistoryAge' })
+      () => (window as any).__historyReply({ messageType: 'getOldestHistoryAge' })
     )
     expect(response).toBeTruthy()
     expect(response.ageSeconds).toBeNull()
@@ -349,7 +384,7 @@ test.describe('HistoryServiceWorkerModule — getOldestHistoryAge Message', () =
     await addHistoryItem(page, 'https://www.example.com', 'Example', oldTime)
 
     const response = await page.evaluate(
-      () => (window as any).__sendMessage({ messageType: 'getOldestHistoryAge' })
+      () => (window as any).__historyReply({ messageType: 'getOldestHistoryAge' })
     )
     expect(response).toBeTruthy()
     expect(typeof response.ageSeconds).toBe('number')
@@ -368,7 +403,7 @@ test.describe('HistoryServiceWorkerModule — getOldestHistoryAge Message', () =
     await addHistoryItem(page, 'https://www.middle.com', 'Middle', now - 5 * 24 * 60 * 60 * 1000)
 
     const response = await page.evaluate(
-      () => (window as any).__sendMessage({ messageType: 'getOldestHistoryAge' })
+      () => (window as any).__historyReply({ messageType: 'getOldestHistoryAge' })
     )
     expect(typeof response.ageSeconds).toBe('number')
     // Must be at least 10 days
@@ -987,7 +1022,7 @@ test.describe('HistoryServiceWorkerModule — Windowed collection walk', () => {
     await page.goto('/test-page.html')
     await waitForModuleSetup(page)
     await page.evaluate((installTime) => {
-      ;(window as any).chrome.storage.local._data.rexInstallTime = installTime
+      ;(window as any).chrome.storage.local._data.rexInstallTimestamp = installTime
     }, now - 2 * DAY)
     await seedConfigAndIdentifier(page, { lookback_days: 5, collection_window_hours: 24 })
     await page.evaluate(async () => {
@@ -1046,7 +1081,7 @@ test.describe('HistoryServiceWorkerModule — Windowed collection walk', () => {
     await waitForModuleSetup(page)
     if (installTime !== null) {
       await page.evaluate((installTime) => {
-        ;(window as any).chrome.storage.local._data.rexInstallTime = installTime
+        ;(window as any).chrome.storage.local._data.rexInstallTimestamp = installTime
       }, installTime)
     }
     await seedConfigAndIdentifier(page, overrides)
@@ -1215,7 +1250,7 @@ test.describe('HistoryServiceWorkerModule — Windowed collection walk', () => {
     await page.waitForTimeout(50)
     await page.evaluate(async () => {
       const data = (window as any).chrome.storage.local._data
-      data.rexInstallTime = Date.now()
+      data.rexInstallTimestamp = Date.now()
       await window.chrome.storage.local.set(data)
     })
     await page.waitForTimeout(50)
@@ -2016,7 +2051,7 @@ test.describe('HistoryServiceWorkerModule — triggerHistoryCollection eagerness
     await setupWalkTest(page, { collection_walk_budget_ms: 0 })
     await parkCursorFarBack(page)
 
-    await page.evaluate(() => (window as any).__sendMessage({ messageType: 'triggerHistoryCollection' }))
+    await page.evaluate(() => (window as any).__historyReply({ messageType: 'triggerHistoryCollection' }))
     await waitForCollectionComplete(page)
 
     // Premise: the budget ran out before catching up, which is the only state
@@ -2033,7 +2068,7 @@ test.describe('HistoryServiceWorkerModule — triggerHistoryCollection eagerness
     await parkCursorFarBack(page)
 
     await page.evaluate(
-      () => (window as any).__sendMessage({ messageType: 'triggerHistoryCollection', eager: false })
+      () => (window as any).__historyReply({ messageType: 'triggerHistoryCollection', eager: false })
     )
     await waitForCollectionComplete(page)
 
@@ -2102,9 +2137,9 @@ test.describe('HistoryServiceWorkerModule — resetHistoryCollection', () => {
 
     await page.evaluate(() => { (window as any).__capturedEvents = [] })
     const reset = await page.evaluate(
-      () => (window as any).__sendMessage({ messageType: 'resetHistoryCollection' })
+      () => (window as any).__historyReply({ messageType: 'resetHistoryCollection' })
     )
-    expect(reset.success).toBe(true)
+    expect(reset.outcome).toBe('success')
 
     const events = await page.evaluate(
       () => ((window as any).__capturedEvents as Record<string, unknown>[]).filter((e) => e.name === 'rex-history-visit')
@@ -2129,9 +2164,9 @@ test.describe('HistoryServiceWorkerModule — resetHistoryCollection', () => {
     // A second ordinary trigger finds nothing new: the cursor has passed the visit.
     await page.evaluate(() => { (window as any).__capturedEvents = [] })
     const trigger = await page.evaluate(
-      () => (window as any).__sendMessage({ messageType: 'triggerHistoryCollection' })
+      () => (window as any).__historyReply({ messageType: 'triggerHistoryCollection' })
     )
-    expect(trigger.success).toBe(true)
+    expect(trigger.outcome).toBe('success')
     events = await page.evaluate(
       () => ((window as any).__capturedEvents as Record<string, unknown>[]).filter((e) => e.name === 'rex-history-visit')
     )
@@ -2140,9 +2175,9 @@ test.describe('HistoryServiceWorkerModule — resetHistoryCollection', () => {
     // Reset rewinds the cursor and re-collects the same visit.
     await page.evaluate(() => { (window as any).__capturedEvents = [] })
     const reset = await page.evaluate(
-      () => (window as any).__sendMessage({ messageType: 'resetHistoryCollection' })
+      () => (window as any).__historyReply({ messageType: 'resetHistoryCollection' })
     )
-    expect(reset.success).toBe(true)
+    expect(reset.outcome).toBe('success')
     events = await page.evaluate(
       () => ((window as any).__capturedEvents as Record<string, unknown>[]).filter((e) => e.name === 'rex-history-visit')
     )
@@ -2150,9 +2185,9 @@ test.describe('HistoryServiceWorkerModule — resetHistoryCollection', () => {
 
     // The items counter restarts at zero on reset instead of accumulating.
     const status = await page.evaluate(
-      () => (window as any).__sendMessage({ messageType: 'getHistoryStatus' })
+      () => (window as any).__historyReply({ messageType: 'getHistoryStatus' })
     )
-    expect(status.itemsCollected).toBe(1)
+    expect(status.status.itemsCollected).toBe(1)
   })
 
   for (const collectAfterInstall of [true, false]) {
@@ -2162,7 +2197,7 @@ test.describe('HistoryServiceWorkerModule — resetHistoryCollection', () => {
       const seed = installTime - lookbackDays * 24 * 60 * 60 * 1000
 
       await page.evaluate((installTime) => {
-        ;(window as any).chrome.storage.local._data.rexInstallTime = installTime
+        ;(window as any).chrome.storage.local._data.rexInstallTimestamp = installTime
       }, installTime)
       await seedConfigAndIdentifier(page, { lookback_days: lookbackDays, collect_after_install: collectAfterInstall })
       await page.evaluate(async () => {
@@ -2186,9 +2221,9 @@ test.describe('HistoryServiceWorkerModule — resetHistoryCollection', () => {
       for (let i = 0; i < 7; i++) {
         await page.evaluate(() => { (window as any).__capturedEvents = [] })
         const reset = await page.evaluate(
-          () => (window as any).__sendMessage({ messageType: 'resetHistoryCollection' })
+          () => (window as any).__historyReply({ messageType: 'resetHistoryCollection' })
         )
-        expect(reset.success).toBe(true)
+        expect(reset.outcome).toBe('success')
 
         const counts = await page.evaluate(() => {
           const events = (window as any).__capturedEvents as Record<string, unknown>[]

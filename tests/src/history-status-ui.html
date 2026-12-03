@@ -123,19 +123,17 @@
                 sendMessage: async (message) => {
                     if (message.messageType === 'getHistoryStatus') {
                         const result = await window.chrome.storage.local.get('webmunkHistoryStatus');
-                        return result.webmunkHistoryStatus || {
+                        const status = result.webmunkHistoryStatus || {
                             lastCollectionTime: undefined,
                             itemsCollected: 0,
                             isCollecting: false
                         };
+                        return [{ messageType: 'getHistoryStatus', handler: 'rex-history', outcome: 'success', status }];
                     }
-                    if (message.messageType === 'triggerHistoryCollection') {
-                        return { success: true };
+                    if (message.messageType === 'waitForConfiguration') {
+                        return [{ messageType: 'waitForConfiguration', handler: 'rex-core', outcome: 'success', configuration: window.mockConfigResponse || {} }];
                     }
-                    if (message.messageType === 'fetchConfiguration') {
-                        return window.mockConfigResponse || {};
-                    }
-                    return { success: true };
+                    return [{ messageType: message.messageType, handler: 'rex-history', outcome: 'success' }];
                 }
             },
             storage: {
@@ -177,12 +175,23 @@
             await window.chrome.storage.local.clear();
         };
 
+        const successfulReply = (responses, messageType) => {
+            return responses?.find((response) => response.messageType === messageType && response.outcome === 'success');
+        };
+
         // Implement the UI refresh logic (mimics extension.mts behavior)
         window.refreshHistoryStatus = async () => {
             try {
-                const status = await window.chrome.runtime.sendMessage({
+                const responses = await window.chrome.runtime.sendMessage({
                     messageType: 'getHistoryStatus'
                 });
+                const reply = successfulReply(responses, 'getHistoryStatus');
+
+                if (reply === undefined) {
+                    throw new Error('No status in the reply to getHistoryStatus');
+                }
+
+                const status = reply.status;
 
                 if (status.lastCollectionTime) {
                     const lastCollectionDate = new Date(status.lastCollectionTime);
@@ -210,11 +219,17 @@
         // Implement the configuration loading logic
         window.loadHistoryConfiguration = async () => {
             try {
-                const response = await window.chrome.runtime.sendMessage({
-                    messageType: 'fetchConfiguration'
+                const responses = await window.chrome.runtime.sendMessage({
+                    messageType: 'waitForConfiguration',
+                    timeoutMs: 10000
                 });
+                const reply = successfulReply(responses, 'waitForConfiguration');
 
-                const config = response['history'];
+                if (reply === undefined) {
+                    return;
+                }
+
+                const config = reply.configuration['history'];
 
                 if (config) {
                     document.getElementById('history-config-interval').textContent = config.collection_interval_minutes?.toString() || 'N/A';

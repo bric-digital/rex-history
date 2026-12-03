@@ -1,6 +1,18 @@
 import $ from 'jquery'
 import { REXExtensionModule, registerREXModule } from '@bric/rex-core/extension'
-import type { REXUIDefinition } from '@bric/rex-core/common'
+import type {
+  REXMessageResponse,
+  REXUIDefinition,
+  REXWaitForConfigurationMessage,
+  REXWaitForConfigurationMessageResponse
+} from '@bric/rex-core/types'
+import type { REXHistoryStatusMessageResponse } from './service-worker.mjs'
+
+function successfulReply<T extends REXMessageResponse>(responses: REXMessageResponse[] | undefined, messageType: string): T | undefined {
+  const reply = responses?.find((response) => response.messageType === messageType && response.outcome === 'success')
+
+  return reply as T | undefined
+}
 
 /**
  * History module extension - provides status UI for history collection
@@ -54,10 +66,19 @@ class HistoryExtensionModule extends REXExtensionModule {
     })
 
     // Load configuration
-    chrome.runtime.sendMessage({
-      messageType: 'fetchConfiguration'
-    }).then((response: { [name: string]: unknown }) => {
-      const config = response['history'] as {
+    const waitMessage: REXWaitForConfigurationMessage = {
+      messageType: 'waitForConfiguration',
+      timeoutMs: 10000
+    }
+
+    chrome.runtime.sendMessage(waitMessage).then((responses: REXMessageResponse[]) => {
+      const reply = successfulReply<REXWaitForConfigurationMessageResponse>(responses, 'waitForConfiguration')
+
+      if (reply === undefined) {
+        return
+      }
+
+      const config = reply.configuration['history'] as {
         collection_interval_minutes?: number;
         lookback_days?: number;
         category_lists?: string[];
@@ -80,11 +101,15 @@ class HistoryExtensionModule extends REXExtensionModule {
     // Fetch collection status from service worker
     chrome.runtime.sendMessage({
       messageType: 'getHistoryStatus'
-    }).then((status: {
-      lastCollectionTime?: number;
-      itemsCollected?: number;
-      isCollecting?: boolean;
-    }) => {
+    }).then((responses: REXMessageResponse[]) => {
+      const reply = successfulReply<REXHistoryStatusMessageResponse>(responses, 'getHistoryStatus')
+
+      if (reply === undefined) {
+        throw new Error('No status in the reply to getHistoryStatus')
+      }
+
+      const status = reply.status
+
       if (status.lastCollectionTime) {
         const lastCollectionDate = new Date(status.lastCollectionTime)
         $('#history-last-collection').text(lastCollectionDate.toLocaleString())

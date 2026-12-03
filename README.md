@@ -85,7 +85,7 @@ The `category_lists` field references list names defined in the `lists` configur
 
 ### `resetHistoryCollection`
 
-Restarts collection from the first-run starting point (`lookback_days` before the install time). It waits for a collection in progress to finish, then collects again, so every visit from that point is emitted again. Records already collected are not touched: the caller decides whether to clear or keep them. The response is `{ success: true }` once the first collection pass after the reset ends.
+Restarts collection from the first-run starting point (`lookback_days` before the install time). It waits for a collection in progress to finish, then collects again, so every visit from that point is emitted again. Records already collected are not touched: the caller decides whether to clear or keep them. Once the first collection pass after the reset ends, the reply holds an entry from rex-history with `outcome: 'success'`, or `outcome: 'error'` and an `error` message.
 
 ## Dependencies
 
@@ -94,8 +94,6 @@ This module requires:
 - **[@bric/rex-core](https://github.com/bric-digital/rex-core)** - Core REX framework (required)
 - **[@bric/rex-lists](https://github.com/bric-digital/rex-lists)** - List storage, matching and loading of the `lists` configuration section (required). Import `@bric/rex-lists/service-worker` in the extension's service worker.
 - **[@bric/webmunk-passive-data-kit](https://github.com/bric-digital/webmunk-passive-data-kit)** - Data transmission (required for data upload)
-
-`@bric/rex-types` supplies the `RexVisitRecord` type that `rex-history-visit` shares with `rex-browsing-visit`. `package.json` pins it to a commit on an unmerged rex-types branch; once that pull request merges, pin rex-types' release tag, or the merge commit on its main while rex-types has no tags.
 
 ## Installation
 
