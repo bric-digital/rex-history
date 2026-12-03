@@ -82,17 +82,12 @@ class HistoryExtensionModule extends REXExtensionModule {
         collection_interval_minutes?: number;
         lookback_days?: number;
         category_lists?: string[];
-        generate_top_domains?: boolean;
-        top_domains_count?: number;
-        top_domains_list_name?: string;
       }
 
       if (config) {
         $('#history-config-interval').text(config.collection_interval_minutes?.toString() ?? 'N/A')
         $('#history-config-lookback').text(config.lookback_days?.toString() ?? 'N/A')
         $('#history-config-category-lists').text(config.category_lists?.join(', ') ?? 'None')
-        $('#history-config-top-domains').text(config.generate_top_domains ? 'Yes' : 'No')
-        $('#history-config-top-domains-count').text(config.top_domains_count?.toString() ?? 'N/A')
       }
     })
   }

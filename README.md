@@ -13,7 +13,6 @@ REX module for collecting web browsing history via the `chrome.history` API.
 - Queries browser history at configurable intervals
 - Records every visit with the address and title as Chrome reports them, and the registered domain
 - Tags each visit with categories from category lists, when the extension supplies a category lookup
-- Optionally generates a top-visited domains list, when the extension supplies a list writer
 - Transmits data via webmunk-passive-data-kit
 
 ## Configuration
@@ -36,9 +35,6 @@ This module reads from the `history` section of the backend config.
 | `collect_after_install` | boolean | No | true | When false, collection stops at the install time reported by rex-core, so only history from before install (back to `lookback_days`) is collected. Without an install time, the time of the first collection is used and stored. |
 | `collection_page_size` | number | No | 1000 | Per-request page size for the collection loop's `chrome.history.search` calls. Not a collection cap: the loop paginates by visit-time cursor until a page is empty, so every record is still collected. Smaller pages reduce per-request memory/latency in the service worker at the cost of more iterations. |
 | `category_lists` | string[] | No | [] | List names - used to attach category metadata to URLs |
-| `generate_top_domains` | boolean | No | false | Whether to generate a list of top-visited domains |
-| `top_domains_count` | number | No | 100 | Number of domains to include in top domains list |
-| `top_domains_list_name` | string | No | "top-visited-domains" | Name for the generated top domains list |
 
 ### Example
 
@@ -48,10 +44,7 @@ This module reads from the `history` section of the backend config.
     "enabled": true,
     "collection_interval_minutes": 5,
     "lookback_days": 1,
-    "category_lists": ["ai-chatbots", "serp", "news-sites", "banking-sites"],
-    "generate_top_domains": false,
-    "top_domains_count": 100,
-    "top_domains_list_name": "top-visited-domains"
+    "category_lists": ["ai-chatbots", "serp", "news-sites", "banking-sites"]
   }
 }
 ```
@@ -77,30 +70,25 @@ To keep less of an address, add a content processor that runs after collection. 
 
 ### List References
 
-The `category_lists` and `top_domains_list_name` fields are list names. With rex-lists, they name lists in the `lists` configuration section. See [rex-lists](https://github.com/bric-digital/rex-lists) for list format documentation.
+The `category_lists` field holds list names. With rex-lists, they name lists in the `lists` configuration section. See [rex-lists](https://github.com/bric-digital/rex-lists) for list format documentation.
 
 ## Category tagging
 
-rex-history does not read lists itself. Category tagging and the top domains list are off until the extension's service worker turns them on:
+rex-history does not read lists itself. Category tagging is off until the extension's service worker calls `setCategoryLookup(lookup, listsLoaded?)`:
 
-- `setCategoryLookup(lookup, listsLoaded?)`: `lookup(url, listName)` returns the entry of the list `listName` that `url` matches, or `null`. The entry needs `pattern_type` and `metadata.category`. When a URL matches more than one configured list, the visit keeps the categories of the most specific matches. The optional `listsLoaded()` reports whether the lists have loaded, shown as `listsReady` in the module status.
-- `setTopDomainsWriter(writer)`: `writer(listName, entries)` replaces the generated entries of the list `listName` with `entries`.
+- `lookup(url, listName)` returns the entry of the list `listName` that `url` matches, or `null`. The entry needs `pattern_type` and `metadata.category`. When a URL matches more than one configured list, the visit keeps the categories of the most specific matches.
+- The optional `listsLoaded()` reports whether the lists have loaded, shown as `listsReady` in the module status.
 
-Without a lookup, every visit has an empty `categories` list, and if `category_lists` is set, rex-history logs one warning. Without a writer, the top domains list is not generated, and if `generate_top_domains` is set, rex-history logs one warning.
+Without a lookup, every visit has an empty `categories` list, and if `category_lists` is set, rex-history logs one warning.
 
 With rex-lists:
 
 ```typescript
-import { setCategoryLookup, setTopDomainsWriter } from '@bric/rex-history/service-worker'
+import { setCategoryLookup } from '@bric/rex-history/service-worker'
 import { listsLoaded } from '@bric/rex-lists/service-worker'
-import { bulkCreateListEntries, deleteAllEntriesInList, matchDomainAgainstList } from '@bric/rex-lists'
+import { matchDomainAgainstList } from '@bric/rex-lists'
 
 setCategoryLookup(matchDomainAgainstList, listsLoaded)
-
-setTopDomainsWriter(async (listName, entries) => {
-  await deleteAllEntriesInList(listName, 'generated')
-  await bulkCreateListEntries(entries)
-})
 ```
 
 Importing `@bric/rex-lists/service-worker` also loads the `lists` section of the configuration into the lists database, and edits made through `rex-lists-front-end` are visible to the lookup right away.
@@ -116,7 +104,7 @@ Restarts collection from the first-run starting point (`lookback_days` before th
 This module requires:
 
 - **[@bric/rex-core](https://github.com/bric-digital/rex-core)** - Core REX framework (required)
-- **[@bric/rex-lists](https://github.com/bric-digital/rex-lists)** - Not required. An extension that wants category tagging or the top domains list can build the lookup and writer from it; see [Category tagging](#category-tagging).
+- **[@bric/rex-lists](https://github.com/bric-digital/rex-lists)** - Not required. An extension that wants category tagging can build the lookup from it; see [Category tagging](#category-tagging).
 - **[@bric/webmunk-passive-data-kit](https://github.com/bric-digital/webmunk-passive-data-kit)** - Data transmission (required for data upload)
 
 ## Installation

@@ -30,26 +30,6 @@ export type CategoryLookup = (url: string, listName: string) => Promise<Category
  */
 export type ListsLoadedCheck = () => Promise<boolean>
 
-/**
- * One entry of the generated top domains list, in the form rex-lists stores.
- */
-export interface TopDomainEntry {
-  list_name: string;
-  pattern: string;
-  pattern_type: 'domain';
-  source: 'generated';
-  metadata: {
-    visit_count: number;
-    generated_at: number;
-  };
-}
-
-/**
- * Supplied by the host extension: replaces the generated entries of the list
- * named `listName` with `entries`.
- */
-export type TopDomainsWriter = (listName: string, entries: TopDomainEntry[]) => Promise<void>
-
 function isIpAddress(hostname: string): boolean {
   const isIpv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)
   const isIpv6 = hostname.startsWith('[')
@@ -150,9 +130,6 @@ export interface HistoryConfig {
   collection_interval_minutes: number;
   lookback_days: number;
   category_lists: string[];
-  generate_top_domains: boolean;
-  top_domains_count: number;
-  top_domains_list_name: string;
   /**
    * Per-request page size (chrome.history.search maxResults) within a single
    * time window. Not a collection cap: the walk steps through fixed time
@@ -298,9 +275,6 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
   private categoryLookup: CategoryLookup | null = null
   private listsLoadedCheck: ListsLoadedCheck | null = null
   private missingCategoryLookupWarned = false
-
-  private topDomainsWriter: TopDomainsWriter | null = null
-  private missingTopDomainsWriterWarned = false
 
   constructor() {
     super()
@@ -461,10 +435,6 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
   setCategoryLookup(lookup: CategoryLookup, listsLoaded?: ListsLoadedCheck): void {
     this.categoryLookup = lookup
     this.listsLoadedCheck = listsLoaded ?? null
-  }
-
-  setTopDomainsWriter(writer: TopDomainsWriter): void {
-    this.topDomainsWriter = writer
   }
 
   async setupAlarm() {
@@ -831,10 +801,6 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
 
     const caughtUp = cursor >= walkEnd
     console.log(`[rex-history] Collected ${collectedCount} visits across ${windowsThisWake} window(s); caughtUp=${caughtUp}`)
-
-    if (caughtUp && this.config?.generate_top_domains) {
-      await this.generateTopDomainsList()
-    }
 
     this.status.lastCollectionTime = Date.now()
     this.status.itemsCollected += collectedCount
@@ -1406,80 +1372,6 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
     console.warn('[rex-history] category_lists is configured, but no category lookup is set: visits are recorded without categories. Call setCategoryLookup from the extension service worker.')
   }
 
-  private warnMissingTopDomainsWriter(): void {
-    if (this.missingTopDomainsWriterWarned) return
-
-    this.missingTopDomainsWriterWarned = true
-    console.warn('[rex-history] generate_top_domains is configured, but no top domains writer is set: the list is not generated. Call setTopDomainsWriter from the extension service worker.')
-  }
-
-  async generateTopDomainsList() {
-    if (!this.config) return
-
-    const writer = this.topDomainsWriter
-
-    if (writer === null) {
-      this.warnMissingTopDomainsWriter()
-      return
-    }
-
-    console.log('[rex-history] Generating top domains list')
-
-    try {
-      // Get all history
-      const historyItems = await chrome.history.search({
-        text: '',
-        startTime: 0,
-        maxResults: 10000
-      })
-
-      // Count visits per domain
-      const domainCounts = new Map<string, number>()
-
-      for (const item of historyItems) {
-        if (!item.url) continue
-
-        try {
-          const url = new URL(item.url)
-          const hostname = url.hostname
-
-          // Use psl to extract registered domain
-          const parsed = psl.parse(hostname)
-          const domain = (parsed.error === undefined && 'domain' in parsed && parsed.domain) ? parsed.domain : hostname
-
-          // Increment count
-          const currentCount = domainCounts.get(domain) || 0
-          domainCounts.set(domain, currentCount + (item.visitCount || 1))
-        } catch {
-          // Skip invalid URLs
-          continue
-        }
-      }
-
-      // Sort by count and take top N
-      const sortedDomains = Array.from(domainCounts.entries())
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, this.config.top_domains_count)
-
-      const entries: TopDomainEntry[] = sortedDomains.map(([domain, count]) => ({
-        list_name: this.config!.top_domains_list_name,
-        pattern: domain,
-        pattern_type: 'domain',
-        source: 'generated',
-        metadata: {
-          visit_count: count,
-          generated_at: Date.now()
-        }
-      }))
-
-      await writer(this.config.top_domains_list_name, entries)
-
-      console.log(`[rex-history] Generated top ${sortedDomains.length} domains`)
-    } catch {
-      console.error('[rex-history] Error generating top domains list')
-    }
-  }
-
   handleMessage(message: REXMessage & { [key: string]: unknown }, sender: chrome.runtime.MessageSender | null, sendResponse: (response: REXMessageResponse) => void): boolean {
     console.log('[rex-history] Received message:', message.messageType)
 
@@ -1626,14 +1518,6 @@ registerREXModule(plugin)
  */
 export function setCategoryLookup(lookup: CategoryLookup, listsLoaded?: ListsLoadedCheck): void {
   plugin.setCategoryLookup(lookup, listsLoaded)
-}
-
-/**
- * Turns on writing the generated top domains list. Without a writer, the list
- * is not generated.
- */
-export function setTopDomainsWriter(writer: TopDomainsWriter): void {
-  plugin.setTopDomainsWriter(writer)
 }
 
 export default plugin

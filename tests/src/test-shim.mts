@@ -10,7 +10,7 @@
 import rexCorePlugin, { registerREXModule, REXServiceWorkerModule } from '@bric/rex-core/service-worker'
 import type { REXMessage, REXMessageResponse, REXPersistentEventMessage } from '@bric/rex-core/types'
 import * as listUtils from '@bric/rex-lists'
-import historyPlugin, { setCategoryLookup, setTopDomainsWriter } from '../../src/service-worker.mjs'
+import historyPlugin, { setCategoryLookup } from '../../src/service-worker.mjs'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const g = globalThis as any
@@ -60,11 +60,9 @@ g.__historyPlugin = historyPlugin
 // Expose listUtils so tests can populate the list database for filtering/categorisation tests.
 g.__listUtils = listUtils
 
-// The host extension calls these to turn on category tagging and the top
-// domains list. Tests call them to act as that host; a test that does not
-// runs with neither.
+// The host extension calls this to turn on category tagging. Tests call it to
+// act as that host; a test that does not runs without category tagging.
 g.__setCategoryLookup = setCategoryLookup
-g.__setTopDomainsWriter = setTopDomainsWriter
 
 // Expose a helper that routes a message through rex-core's module dispatch, matching
 // the real extension behaviour (the history module registers with rex-core, not

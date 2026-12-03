@@ -75,10 +75,9 @@ Running tests using 1 worker
   ✓ History Service Worker - Mock History Collection (3)
   ✓ History Service Worker - Message Handling (2)
   ✓ History Service Worker - Configuration Changes (1)
-  ✓ History Service Worker - Top Domains Generation (1)
   ✓ History Extension - UI Elements (1)
   ✓ History Extension - Status Display (4)
-  ✓ History Extension - Configuration Display (4)
+  ✓ History Extension - Configuration Display (3)
   ✓ History Extension - User Interactions (3)
   ✓ History Extension - Error Handling (2)
 
@@ -140,10 +139,7 @@ tests/
 **Configuration Changes** (1 test)
 - React to configuration changes
 
-**Top Domains Generation** (1 test)
-- Collect domains from history
-
-### Extension UI Module Tests (14 tests)
+### Extension UI Module Tests (13 tests)
 
 **UI Elements** (1 test)
 - Display all required UI elements
@@ -154,11 +150,10 @@ tests/
 - Disable button when collection is in progress
 - Re-enable button after collection completes
 
-**Configuration Display** (4 tests)
+**Configuration Display** (3 tests)
 - Display configuration values
 - Display N/A for missing config values
 - Display "None" for empty list arrays
-- Display "No" when top domains generation is disabled
 
 **User Interactions** (3 tests)
 - Trigger collection when button is clicked

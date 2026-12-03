@@ -33,9 +33,6 @@ async function seedConfigAndIdentifier(
         collection_interval_minutes: 60,
         lookback_days: 7,
         category_lists: [],
-        generate_top_domains: false,
-        top_domains_count: 50,
-        top_domains_list_name: 'top-domains',
         ...overrides
       }
     }
@@ -434,50 +431,6 @@ test.describe('HistoryServiceWorkerModule: category lookup supplied by the host'
 
     expect(events).toHaveLength(1)
     expect(events[0]!.categories).toEqual(['exact'])
-  })
-})
-
-test.describe('HistoryServiceWorkerModule: top domains writer supplied by the host', () => {
-  test('a completed collection hands the top domains list to the writer', async ({ page }) => {
-    await page.goto('/test-page.html')
-    await waitForModuleSetup(page)
-    await page.evaluate(() => {
-      const w = window as any
-      w.__writtenTopDomains = []
-      w.__setTopDomainsWriter(async (listName: string, entries: unknown[]) => {
-        w.__writtenTopDomains.push({ listName, entries })
-      })
-    })
-    await loadConfig(page, { generate_top_domains: true, top_domains_count: 1 })
-
-    const now = Date.now()
-    await addHistoryItem(page, 'https://www.example.com/a', 'A', now - 900)
-    await addHistoryItem(page, 'https://news.example.com/b', 'B', now - 800)
-    await addHistoryItem(page, 'https://www.other.org/c', 'C', now - 700)
-    await collectVisits(page)
-
-    const written = await page.evaluate(() => (window as any).__writtenTopDomains)
-    expect(written).toHaveLength(1)
-    expect(written[0].listName).toBe('top-domains')
-    expect(written[0].entries).toHaveLength(1)
-    expect(written[0].entries[0]).toMatchObject({
-      list_name: 'top-domains',
-      pattern: 'example.com',
-      pattern_type: 'domain',
-      source: 'generated',
-      metadata: { visit_count: 2 }
-    })
-  })
-
-  test('without a writer, collection still completes and records visits', async ({ page }) => {
-    await page.goto('/test-page.html')
-    await waitForModuleSetup(page)
-    await loadConfig(page, { generate_top_domains: true })
-
-    await addHistoryItem(page, 'https://www.example.com/a', 'A', Date.now() - 500)
-    const events = await collectVisits(page)
-
-    expect(events).toHaveLength(1)
   })
 })
 
