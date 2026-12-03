@@ -1,6 +1,6 @@
 {
     "name": "@bric/rex-history",
-    "version": "1.0.0",
+    "version": "0.1.0",
     "description": "REX module for collecting browser history data via Chrome History API.",
     "keywords": [
         "extension",
@@ -32,10 +32,11 @@
         "test:debug": "playwright test --debug",
         "test:headed": "playwright test --headed",
         "test:ui": "playwright test --ui",
-        "test:unit": "playwright test specs/"
+        "test:unit": "playwright test specs/",
+        "release:tag": "node scripts/tag-release.mjs"
     },
     "dependencies": {
-        "@bric/rex-core": "github:bric-digital/rex-core",
+        "@bric/rex-core": "github:bric-digital/rex-core#v0.1.0",
         "@bric/rex-lists": "github:bric-digital/rex-lists#76b84b5f7fa8c567858f3e913b4254bff1bd1b81",
         "@bric/rex-types": "github:bric-digital/rex-types#acf4601c247ce2fe463e22b167bbd24f681326f8",
         "psl": "^1.9.0"

@@ -1,5 +1,7 @@
 # rex-history
 
+Current release: `v0.1.0`. Versions follow rex-core's rule: [RELEASING.md](https://github.com/bric-digital/rex-core/blob/main/RELEASING.md).
+
 REX module for collecting web browsing history via the `chrome.history` API.
 
 ## Overview
