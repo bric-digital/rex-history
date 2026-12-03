@@ -2,6 +2,8 @@
 
 Current release: `v0.1.0`. Versions follow rex-core's rule: [RELEASING.md](https://github.com/bric-digital/rex-core/blob/main/RELEASING.md).
 
+Older tags: `v1.0.0` predates rex-core's versioning rule and is older than `v0.1.0`, so the highest tag number is not the latest release. Compare tags by date, not by number. When this module moves to rex-core 1.x, its first release skips `v1.0.0`, because that tag already exists and tags are never moved.
+
 REX module for collecting web browsing history via the `chrome.history` API.
 
 ## Overview
