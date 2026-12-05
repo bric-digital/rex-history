@@ -87,6 +87,7 @@ interface HistoryConfig {
 const COLLECTION_CUTOFF_KEY = 'rexHistoryCollectionCutoff'
 const DEFAULT_COLLECTION_PAGE_SIZE = 1000
 const DEFAULT_LOOKBACK_DAYS = 90
+const OLDER_VISIT_STEPS = 50
 const DEFAULT_COLLECTION_WINDOW_HOURS = 1
 const DEFAULT_WALK_BUDGET_MS = 20000
 // Recursion floor for splitting an over-full window. A window <= this width
@@ -1385,46 +1386,18 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
 
     if (message.messageType === 'getOldestHistoryAge') {
       console.log('[rex-history] Searching for oldest history item')
-      const lookbackDays = this.config?.lookback_days ?? DEFAULT_LOOKBACK_DAYS
-      const lookbackMs = lookbackDays * 24 * 60 * 60 * 1000
 
-      chrome.history.search({ text: '', startTime: 0, maxResults: 10000 })
-        .then((items) => {
-          if (items.length === 0) {
+      this.findOldestVisitTime()
+        .then((oldestVisitTime) => {
+          if (oldestVisitTime === null) {
             console.log('[rex-history] getOldestHistoryAge: no history items found, ageSeconds=null')
             sendResponse({ ageSeconds: null })
             return
           }
 
-          const oldestVisitTime = items.reduce(
-            (min, item) => Math.min(min, item.lastVisitTime ?? Date.now()),
-            Date.now()
-          )
-
-          // If we received a full page and the oldest found is still under the lookback period,
-          // there may be older items beyond the 10k limit — fetch one more page.
-          if (items.length === 10000 && (Date.now() - oldestVisitTime) < lookbackMs) {
-            console.log(`[rex-history] First 10k items are all under ${lookbackDays} days old, fetching another page`)
-            chrome.history.search({ text: '', startTime: 0, endTime: oldestVisitTime - 1, maxResults: 10000 })
-              .then((olderItems) => {
-                const oldest = olderItems.reduce(
-                  (min, item) => Math.min(min, item.lastVisitTime ?? oldestVisitTime),
-                  oldestVisitTime
-                )
-                const ageSeconds = (Date.now() - oldest) / 1000
-                console.log(`[rex-history] getOldestHistoryAge: oldest visit ${new Date(oldest).toISOString()}, ageSeconds=${ageSeconds} (${(ageSeconds / 86400).toFixed(1)} days)`)
-                sendResponse({ ageSeconds })
-              })
-              .catch((error) => {
-                const ageSeconds = (Date.now() - oldestVisitTime) / 1000
-                console.warn('[rex-history] getOldestHistoryAge: second-page search failed, falling back to first-page oldest:', error)
-                sendResponse({ ageSeconds })
-              })
-          } else {
-            const ageSeconds = (Date.now() - oldestVisitTime) / 1000
-            console.log(`[rex-history] getOldestHistoryAge: oldest visit ${new Date(oldestVisitTime).toISOString()}, ageSeconds=${ageSeconds} (${(ageSeconds / 86400).toFixed(1)} days)`)
-            sendResponse({ ageSeconds })
-          }
+          const ageSeconds = (Date.now() - oldestVisitTime) / 1000
+          console.log(`[rex-history] getOldestHistoryAge: oldest visit ${new Date(oldestVisitTime).toISOString()}, ageSeconds=${ageSeconds} (${(ageSeconds / 86400).toFixed(1)} days)`)
+          sendResponse({ ageSeconds })
         })
         .catch((error) => {
           console.warn('[rex-history] getOldestHistoryAge: history search failed, ageSeconds=null:', error)
@@ -1435,6 +1408,59 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
 
     console.log('[rex-history] Unknown message type, not handling')
     return false
+  }
+
+  findOldestVisitTime(): Promise<number | null> {
+    const lookbackDays = this.config?.lookback_days ?? DEFAULT_LOOKBACK_DAYS
+    const lookbackStart = Date.now() - (lookbackDays * 24 * 60 * 60 * 1000)
+
+    return chrome.history.search({ text: '', startTime: 0, maxResults: 10000 })
+      .then((items) => {
+        if (items.length === 0) {
+          return null
+        }
+
+        const oldestLatestVisit = items.reduce(
+          (min, item) => Math.min(min, item.lastVisitTime ?? Date.now()),
+          Date.now()
+        )
+
+        return this.findOlderVisit(oldestLatestVisit, lookbackStart, OLDER_VISIT_STEPS)
+      })
+  }
+
+  findOlderVisit(knownVisitTime: number, lookbackStart: number, stepsLeft: number): Promise<number> {
+    if (knownVisitTime <= lookbackStart || stepsLeft === 0) {
+      return Promise.resolve(knownVisitTime)
+    }
+
+    return chrome.history.search({ text: '', startTime: 0, endTime: knownVisitTime - 1, maxResults: 1 })
+      .then((items) => {
+        const url = items[0]?.url
+
+        if (url === undefined) {
+          return knownVisitTime
+        }
+
+        return chrome.history.getVisits({ url })
+          .then((visits) => {
+            const oldestVisit = visits.reduce(
+              (min, visit) => Math.min(min, visit.visitTime ?? min),
+              knownVisitTime
+            )
+
+            if (oldestVisit >= knownVisitTime) {
+              return knownVisitTime
+            }
+
+            return this.findOlderVisit(oldestVisit, lookbackStart, stepsLeft - 1)
+          })
+      })
+      .catch((error) => {
+        console.warn('[rex-history] getOldestHistoryAge: looking for an older visit failed, using the oldest found so far:', error)
+
+        return knownVisitTime
+      })
   }
 
   // Note: This module does NOT respond to events, only sends them

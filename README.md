@@ -87,6 +87,10 @@ The `category_lists` field references list names defined in the `lists` configur
 
 Restarts collection from the first-run starting point (`lookback_days` before the install time). It waits for a collection in progress to finish, then collects again, so every visit from that point is emitted again. Records already collected are not touched: the caller decides whether to clear or keep them. The response is `{ success: true }` once the first collection pass after the reset ends.
 
+### `getOldestHistoryAge`
+
+Answers `{ ageSeconds }`: how long ago the oldest visit in the browser's history was, or `null` when the history is empty or cannot be read. Chrome's history search reports only each address's most recent visit, so an address first visited long ago and again today looks recent. The module therefore keeps asking for any address with a visit older than the oldest found so far, and reads that address's visits for the real time. It stops when nothing older exists, when the age reaches `lookback_days`, or after 50 steps. The age is always that of a visit in the history, so it is never older than the real oldest visit; when the search stops early it can be younger.
+
 ## Dependencies
 
 This module requires:
