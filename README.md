@@ -1,8 +1,8 @@
 # rex-history
 
-Current release: `v0.1.0`. Versions follow rex-core's rule: [RELEASING.md](https://github.com/bric-digital/rex-core/blob/main/RELEASING.md).
+Current release: `v1.0.1`. Versions follow rex-core's rule: [RELEASING.md](https://github.com/bric-digital/rex-core/blob/main/RELEASING.md).
 
-Older tags: `v1.0.0` predates rex-core's versioning rule and is older than `v0.1.0`, so the highest tag number is not the latest release. Compare tags by date, not by number. When this module moves to rex-core 1.x, its first release skips `v1.0.0`, because that tag already exists and tags are never moved.
+The `v1.0.0` tag is not a release for rex-core 1.x. It is older than `v0.1.0` and predates rex-core's versioning rule. Tags are never moved, so the first release for rex-core 1.x is `v1.0.1`.
 
 REX module for collecting web browsing history via the `chrome.history` API.
 
@@ -122,7 +122,7 @@ Add to your extension's `package.json` dependencies:
 ```json
 {
   "dependencies": {
-    "@bric/rex-core": "github:bric-digital/rex-core#main",
+    "@bric/rex-core": "github:bric-digital/rex-core#v1.0.0",
     "@bric/webmunk-passive-data-kit": "github:bric-digital/webmunk-passive-data-kit#main",
     "@bric/rex-history": "github:bric-digital/rex-history#main"
   }
