@@ -23,9 +23,7 @@ test.describe('History Extension - UI Elements', () => {
         hasConfigLookback: !!document.querySelector('#history-config-lookback'),
         hasConfigFilterLists: !!document.querySelector('#history-config-filter-lists'),
         hasConfigCategoryLists: !!document.querySelector('#history-config-category-lists'),
-        hasConfigDomainOnlyLists: !!document.querySelector('#history-config-domain-only-lists'),
-        hasConfigTopDomains: !!document.querySelector('#history-config-top-domains'),
-        hasConfigTopDomainsCount: !!document.querySelector('#history-config-top-domains-count')
+        hasConfigDomainOnlyLists: !!document.querySelector('#history-config-domain-only-lists')
       };
     });
 
@@ -38,8 +36,6 @@ test.describe('History Extension - UI Elements', () => {
     expect(elements.hasConfigFilterLists).toBe(true);
     expect(elements.hasConfigCategoryLists).toBe(true);
     expect(elements.hasConfigDomainOnlyLists).toBe(true);
-    expect(elements.hasConfigTopDomains).toBe(true);
-    expect(elements.hasConfigTopDomainsCount).toBe(true);
   });
 
   test('should display "Never" when no collection has occurred', async ({ page }) => {
@@ -175,17 +171,14 @@ test.describe('History Extension - Configuration Display', () => {
 
   test('should display configuration values', async ({ page }) => {
     await page.evaluate(async () => {
-      // Mock the fetchConfiguration message response
+      // Mock the configuration in the waitForConfiguration reply
       window.mockConfigResponse = {
         history: {
           collection_interval_minutes: 60,
           lookback_days: 7,
           filter_lists: ['blocked-sites', 'sensitive-domains'],
           category_lists: ['social-media', 'news'],
-          domain_only_lists: ['video-platforms'],
-          generate_top_domains: true,
-          top_domains_count: 50,
-          top_domains_list_name: 'top-domains'
+          domain_only_lists: ['video-platforms']
         }
       };
 
@@ -200,9 +193,7 @@ test.describe('History Extension - Configuration Display', () => {
         lookback: document.querySelector('#history-config-lookback').textContent,
         filterLists: document.querySelector('#history-config-filter-lists').textContent,
         categoryLists: document.querySelector('#history-config-category-lists').textContent,
-        domainOnlyLists: document.querySelector('#history-config-domain-only-lists')?.textContent,
-        topDomains: document.querySelector('#history-config-top-domains').textContent,
-        topDomainsCount: document.querySelector('#history-config-top-domains-count').textContent
+        domainOnlyLists: document.querySelector('#history-config-domain-only-lists')?.textContent
       };
     });
 
@@ -211,8 +202,6 @@ test.describe('History Extension - Configuration Display', () => {
     expect(configValues.filterLists).toBe('blocked-sites, sensitive-domains');
     expect(configValues.categoryLists).toBe('social-media, news');
     expect(configValues.domainOnlyLists).toBe('video-platforms');
-    expect(configValues.topDomains).toBe('Yes');
-    expect(configValues.topDomainsCount).toBe('50');
   });
 
   test('should display N/A for missing config values', async ({ page }) => {
@@ -264,23 +253,6 @@ test.describe('History Extension - Configuration Display', () => {
     expect(configValues.categoryLists).toBe('None');
     expect(configValues.domainOnlyLists).toBe('None');
   });
-
-  test('should display "No" when top domains generation is disabled', async ({ page }) => {
-    await page.evaluate(async () => {
-      window.mockConfigResponse = {
-        history: {
-          generate_top_domains: false
-        }
-      };
-
-      window.loadHistoryConfiguration();
-    });
-
-    await page.waitForTimeout(100);
-
-    const topDomainsText = await page.textContent('#history-config-top-domains');
-    expect(topDomainsText).toBe('No');
-  });
 });
 
 test.describe('History Extension - User Interactions', () => {
@@ -297,9 +269,9 @@ test.describe('History Extension - User Interactions', () => {
       window.chrome.runtime.sendMessage = async (message) => {
         if (message.messageType === 'triggerHistoryCollection') {
           window.collectionTriggered = true;
-          return { success: true };
+          return [{ messageType: message.messageType, handler: 'rex-history', outcome: 'success' }];
         }
-        return { success: false };
+        return [];
       };
     });
 
@@ -316,10 +288,10 @@ test.describe('History Extension - User Interactions', () => {
         if (message.messageType === 'triggerHistoryCollection') {
           // Simulate long-running collection
           return new Promise(resolve => {
-            setTimeout(() => resolve({ success: true }), 500);
+            setTimeout(() => resolve([{ messageType: message.messageType, handler: 'rex-history', outcome: 'success' }]), 500);
           });
         }
-        return { success: false };
+        return [];
       };
     });
 

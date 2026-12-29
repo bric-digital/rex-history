@@ -105,14 +105,6 @@
             <span class="status-label">Domain-Only Lists:</span>
             <span id="history-config-domain-only-lists" class="status-value">None</span>
         </div>
-        <div class="status-item">
-            <span class="status-label">Generate Top Domains:</span>
-            <span id="history-config-top-domains" class="status-value">No</span>
-        </div>
-        <div class="status-item">
-            <span class="status-label">Top Domains Count:</span>
-            <span id="history-config-top-domains-count" class="status-value">N/A</span>
-        </div>
     </div>
 
     <script type="module">
@@ -123,19 +115,17 @@
                 sendMessage: async (message) => {
                     if (message.messageType === 'getHistoryStatus') {
                         const result = await window.chrome.storage.local.get('webmunkHistoryStatus');
-                        return result.webmunkHistoryStatus || {
+                        const status = result.webmunkHistoryStatus || {
                             lastCollectionTime: undefined,
                             itemsCollected: 0,
                             isCollecting: false
                         };
+                        return [{ messageType: 'getHistoryStatus', handler: 'rex-history', outcome: 'success', status }];
                     }
-                    if (message.messageType === 'triggerHistoryCollection') {
-                        return { success: true };
+                    if (message.messageType === 'waitForConfiguration') {
+                        return [{ messageType: 'waitForConfiguration', handler: 'rex-core', outcome: 'success', configuration: window.mockConfigResponse || {} }];
                     }
-                    if (message.messageType === 'fetchConfiguration') {
-                        return window.mockConfigResponse || {};
-                    }
-                    return { success: true };
+                    return [{ messageType: message.messageType, handler: 'rex-history', outcome: 'success' }];
                 }
             },
             storage: {
@@ -177,12 +167,23 @@
             await window.chrome.storage.local.clear();
         };
 
+        const successfulReply = (responses, messageType) => {
+            return responses?.find((response) => response.messageType === messageType && response.outcome === 'success');
+        };
+
         // Implement the UI refresh logic (mimics extension.mts behavior)
         window.refreshHistoryStatus = async () => {
             try {
-                const status = await window.chrome.runtime.sendMessage({
+                const responses = await window.chrome.runtime.sendMessage({
                     messageType: 'getHistoryStatus'
                 });
+                const reply = successfulReply(responses, 'getHistoryStatus');
+
+                if (reply === undefined) {
+                    throw new Error('No status in the reply to getHistoryStatus');
+                }
+
+                const status = reply.status;
 
                 if (status.lastCollectionTime) {
                     const lastCollectionDate = new Date(status.lastCollectionTime);
@@ -210,11 +211,17 @@
         // Implement the configuration loading logic
         window.loadHistoryConfiguration = async () => {
             try {
-                const response = await window.chrome.runtime.sendMessage({
-                    messageType: 'fetchConfiguration'
+                const responses = await window.chrome.runtime.sendMessage({
+                    messageType: 'waitForConfiguration',
+                    timeoutMs: 10000
                 });
+                const reply = successfulReply(responses, 'waitForConfiguration');
 
-                const config = response['history'];
+                if (reply === undefined) {
+                    return;
+                }
+
+                const config = reply.configuration['history'];
 
                 if (config) {
                     document.getElementById('history-config-interval').textContent = config.collection_interval_minutes?.toString() || 'N/A';
@@ -223,8 +230,6 @@
                     document.getElementById('history-config-allow-lists').textContent = config.allow_lists?.length ? config.allow_lists.join(', ') : 'None (all URLs allowed)';
                     document.getElementById('history-config-category-lists').textContent = config.category_lists?.join(', ') || 'None';
                     document.getElementById('history-config-domain-only-lists').textContent = config.domain_only_lists?.length ? config.domain_only_lists.join(', ') : 'None';
-                    document.getElementById('history-config-top-domains').textContent = config.generate_top_domains ? 'Yes' : 'No';
-                    document.getElementById('history-config-top-domains-count').textContent = config.top_domains_count?.toString() || 'N/A';
                 }
             } catch (error) {
                 console.error('Failed to load configuration:', error);

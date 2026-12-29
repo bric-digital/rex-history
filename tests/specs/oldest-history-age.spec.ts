@@ -66,7 +66,7 @@ function addPastVisit(userDataDir: string, url: string, visitTimeMs: number): vo
 }
 
 function oldestHistoryAge(serviceWorker: Worker): Promise<{ ageSeconds: number | null }> {
-  return serviceWorker.evaluate(() => (self as any).__testSendMessage({ messageType: 'getOldestHistoryAge' })) // eslint-disable-line @typescript-eslint/no-explicit-any
+  return serviceWorker.evaluate(() => (self as any).__historyReply({ messageType: 'getOldestHistoryAge' })) // eslint-disable-line @typescript-eslint/no-explicit-any
 }
 
 test.describe('getOldestHistoryAge with real Chrome history', () => {

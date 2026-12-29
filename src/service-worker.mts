@@ -1,25 +1,135 @@
 import psl from 'psl'
-import rexCorePlugin, { REXServiceWorkerModule, registerREXModule, dispatchEvent } from '@bric/rex-core/service-worker'
-import type { REXConfiguration } from '@bric/rex-core/common'
-import type { RexVisitRecord } from '@bric/rex-types/types'
-import * as listUtils from '@bric/rex-lists'
-import { listsLoaded } from '@bric/rex-lists/service-worker'
+import rexCorePlugin, { REXServiceWorkerModule, registerREXModule } from '@bric/rex-core/service-worker'
+import {
+  type REXConfiguration,
+  type REXGetInstallTimestampMessageResponse,
+  type REXMessage,
+  type REXMessageResponse,
+  type REXPersistentEventMessage,
+  DateString
+} from '@bric/rex-core/types'
 
-/** The emitted visit: the shared record plus what only rex-history adds. */
-interface HistoryVisitEvent extends RexVisitRecord {
-  [key: string]: unknown;
-  name: 'rex-history-visit';
-  categories: string[];
+/**
+ * The entry of one category list that a URL matches. `pattern_type` ranks
+ * matches by specificity, and `metadata.category` is the category recorded.
+ */
+export interface CategoryListMatch {
+  pattern_type: string;
+  metadata?: { category?: unknown };
 }
 
-interface HistoryConfig {
+/**
+ * Supplied by the host extension: the entry of the list named `listName` that
+ * `url` matches, or null. rex-lists' `matchDomainAgainstList` fits.
+ */
+export type CategoryLookup = (url: string, listName: string) => Promise<CategoryListMatch | null>
+
+/**
+ * Supplied by the host extension: whether the category lists have loaded.
+ * Reported as `listsReady` in the module status. rex-lists' `listsLoaded` fits.
+ */
+export type ListsLoadedCheck = () => Promise<boolean>
+
+function isIpAddress(hostname: string): boolean {
+  const isIpv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)
+  const isIpv6 = hostname.startsWith('[')
+
+  return isIpv4 || isIpv6
+}
+
+/**
+ * The registered domain of a URL, the host itself when the host has no
+ * registered domain, or '' when the URL cannot be parsed.
+ */
+function registeredDomainOf(url: string): string {
+  let hostname: string
+
+  try {
+    hostname = new URL(url).hostname
+  } catch {
+    return ''
+  }
+
+  if (isIpAddress(hostname)) {
+    return hostname
+  }
+
+  const parsed = psl.parse(hostname)
+
+  if (parsed.error !== undefined) {
+    return hostname
+  }
+
+  const domain = (parsed as psl.ParsedDomain).domain
+
+  if (domain === null || domain === undefined) {
+    return hostname
+  }
+
+  return domain
+}
+
+/**
+ * The payload of a rex-history-visit record. Times are milliseconds since the
+ * epoch. The visit time is also the record's `when`.
+ */
+interface HistoryVisitPayload {
+  [key: string]: unknown;
+  url: string;
+  recorded_url: string;
+  domain: string;
+  title: string;
+  visit_time: number;
+  transition_type?: string;
+  is_local?: boolean;
+  categories: string[];
+  visit_id?: string;
+  referring_visit_id?: string;
+  history_item_id?: string;
+  last_visit_time?: number;
+  visit_count?: number;
+  typed_count?: number;
+}
+
+export interface REXHistoryStatusMessageResponse extends REXMessageResponse {
+  messageType: 'getHistoryStatus',
+  status: HistoryStatus
+}
+
+export interface REXHistoryOldestAgeMessageResponse extends REXMessageResponse {
+  messageType: 'getOldestHistoryAge',
+  ageSeconds: number | null
+}
+
+const MODULE_NAME = 'rex-history'
+
+function persistEvent(name: string, payload: Record<string, unknown>, whenMs: number = Date.now()): void {
+  const message: REXPersistentEventMessage = {
+    messageType: 'persistEvent',
+    name,
+    source: MODULE_NAME,
+    when: new DateString(new Date(whenMs)),
+    payload
+  }
+
+  rexCorePlugin.handleMessage(message, null, () => {})
+}
+
+function successResponse(messageType: string): REXMessageResponse {
+  return { messageType, handler: MODULE_NAME, outcome: 'success' }
+}
+
+function errorResponse(messageType: string, error: unknown): REXMessageResponse {
+  const message = error instanceof Error ? error.message : String(error)
+
+  return { messageType, handler: MODULE_NAME, outcome: 'error', error: { message } }
+}
+
+export interface HistoryConfig {
   collect_after_install?: boolean;
   collection_interval_minutes: number;
   lookback_days: number;
   category_lists: string[];
-  generate_top_domains: boolean;
-  top_domains_count: number;
-  top_domains_list_name: string;
   /**
    * Per-request page size (chrome.history.search maxResults) within a single
    * time window. Not a collection cap: the walk steps through fixed time
@@ -118,7 +228,7 @@ interface WindowWalkResult {
 // instead of re-crashing on it forever.
 const OVERFLOW_MARKER_KEY = 'webmunkHistoryOverflowMarker'
 
-interface HistoryStatus {
+export interface HistoryStatus {
   lastCollectionTime?: number;
   itemsCollected: number;
   isCollecting: boolean;
@@ -163,6 +273,10 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
 
   private recordAllUrls:boolean = false
 
+  private categoryLookup: CategoryLookup | null = null
+  private listsLoadedCheck: ListsLoadedCheck | null = null
+  private missingCategoryLookupWarned = false
+
   constructor() {
     super()
   }
@@ -188,14 +302,6 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
 
   async setup() {
     console.log('[rex-history/service-worker] Setting up history collection module')
-
-    // Initialize list database
-    try {
-      await listUtils.initializeListDatabase()
-      console.log('[rex-history] List database initialized')
-    } catch (error) {
-      console.error('[rex-history] Failed to initialize list database:', error)
-    }
 
     // React to configuration updates (e.g., after identifier is set and remote config is fetched).
     // This ensures periodic collection turns on once history config becomes available AND identifier is set.
@@ -318,9 +424,18 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
 
     if (hasCategoryLists === false) {
       this.status.listsReady = true
+    } else if (this.categoryLookup === null) {
+      this.status.listsReady = false
+    } else if (this.listsLoadedCheck === null) {
+      this.status.listsReady = true
     } else {
-      this.status.listsReady = await listsLoaded()
+      this.status.listsReady = await this.listsLoadedCheck()
     }
+  }
+
+  setCategoryLookup(lookup: CategoryLookup, listsLoaded?: ListsLoadedCheck): void {
+    this.categoryLookup = lookup
+    this.listsLoadedCheck = listsLoaded ?? null
   }
 
   async setupAlarm() {
@@ -376,8 +491,7 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
         return
       }
       console.error('[rex-history] Overflow crash detected — previous worker died processing the window', new Date(marker.windowStart).toISOString(), '..', new Date(marker.windowEnd).toISOString(), `(${marker.itemCount} items). Skipping it.`)
-      dispatchEvent({
-        name: 'pdk-app-event',
+      persistEvent('pdk-app-event', {
         event_name: 'rex-history-overflow-stuck',
         event_details: {
           window_start: marker.windowStart,
@@ -410,14 +524,19 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
   }
 
   /**
-   * Installation timestamp from rex-core, via its getInstallTime message API
-   * (rex-core owns this — do not read the rexInstallTime storage key directly).
-   * Returns null when rex-core hasn't recorded it yet or is too old to answer.
+   * Installation timestamp from rex-core, via its getInstallTimestamp message
+   * (rex-core owns this, so do not read its storage key directly).
+   * Returns null when rex-core hasn't recorded it yet.
    */
   private getInstallTime(): Promise<number | null> {
+    const message: REXMessage = { messageType: 'getInstallTimestamp' }
+
     return new Promise((resolve) => {
-      rexCorePlugin.handleMessage({ messageType: 'getInstallTime' }, null, (response) => {
-        resolve(typeof response === 'number' ? response : null)
+      rexCorePlugin.handleMessage(message, null, (responses: REXMessageResponse[]) => {
+        const reply = responses.find((response) => response.messageType === 'getInstallTimestamp' && response.outcome === 'success')
+        const installed = (reply as REXGetInstallTimestampMessageResponse | undefined)?.installed
+
+        resolve(typeof installed === 'number' ? installed : null)
       })
     })
   }
@@ -497,8 +616,7 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
         errorName = error.name
         errorMessage = error.message
       }
-      dispatchEvent({
-        name: 'pdk-app-event',
+      persistEvent('pdk-app-event', {
         event_name: 'rex-history-cursor-write-failed',
         event_details: {
           error_name: errorName,
@@ -521,8 +639,7 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
         errorName = error.name
         errorMessage = error.message
       }
-      dispatchEvent({
-        name: 'pdk-app-event',
+      persistEvent('pdk-app-event', {
         event_name: 'rex-history-collection-error',
         event_details: {
           error_name: errorName,
@@ -686,10 +803,6 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
     const caughtUp = cursor >= walkEnd
     console.log(`[rex-history] Collected ${collectedCount} visits across ${windowsThisWake} window(s); caughtUp=${caughtUp}`)
 
-    if (caughtUp && this.config?.generate_top_domains) {
-      await this.generateTopDomainsList()
-    }
-
     this.status.lastCollectionTime = Date.now()
     this.status.itemsCollected += collectedCount
     await this.setLastFetchTime(cursor)
@@ -701,8 +814,7 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
       // More range remains. Emit a heartbeat (not complete) and, in eager mode,
       // re-arm an immediate alarm so the backfill continues without waiting for
       // the next periodic tick.
-      dispatchEvent({
-        name: 'pdk-app-event',
+      persistEvent('pdk-app-event', {
         event_name: 'rex-history-collection-progress',
         event_details: {
           collected_count: collectedCount,
@@ -747,8 +859,7 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
 
       const skippedTo = Math.min(cursor + windowMs, walkEnd)
       console.error(`[rex-history] Walk stuck at ${new Date(cursor).toISOString()} after ${attempt.attempts} attempts — skipping to ${new Date(skippedTo).toISOString()}`)
-      dispatchEvent({
-        name: 'pdk-app-event',
+      persistEvent('pdk-app-event', {
         event_name: 'rex-history-walk-stuck',
         event_details: {
           cursor,
@@ -851,8 +962,7 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
     if (collectedCount > 0) {
       await new Promise<void>((resolve) => setTimeout(resolve, 1100))
     }
-    dispatchEvent({
-      name: 'pdk-app-event',
+    persistEvent('pdk-app-event', {
       event_name: 'rex-history-collection-complete',
       event_details: {
         collected_count: collectedCount,
@@ -872,8 +982,7 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
 
   private emitWindowOverflowDiagnostic(windowStart: number, windowEnd: number, itemCount: number, pageSize: number): void {
     try {
-      dispatchEvent({
-        name: 'pdk-app-event',
+      persistEvent('pdk-app-event', {
         event_name: 'rex-history-window-overflow',
         event_details: {
           window_start: windowStart,
@@ -963,8 +1072,7 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
     try {
       const resolved = this.resolveRecordedUrl(item)
 
-      dispatchEvent({
-        name: 'pdk-app-event',
+      persistEvent('pdk-app-event', {
         event_name: 'rex-history-visit-ceiling-exceeded',
         event_details: {
           recorded_url: resolved.recordedUrl,
@@ -999,14 +1107,12 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
     const categories = await this.categorizeUrl(item.url ?? '')
 
     console.log(`[rex-history] Logging event: rex-history-visit-aggregate (${item.visitCount} visits)`)
-    dispatchEvent({
-      name: 'rex-history-visit-aggregate',
+    persistEvent('rex-history-visit-aggregate', {
       url: resolved.recordedUrl,
       recorded_url: resolved.recordedUrl,
       domain: resolved.registeredDomain,
       title: resolved.recordedTitle,
       categories,
-      date: windowStart,
 
       // The window this record stands for. Individual visit times are not
       // available without the enumeration that was skipped.
@@ -1017,7 +1123,7 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
       last_visit_time: item.lastVisitTime,
       visit_count: item.visitCount,
       typed_count: item.typedCount
-    })
+    }, windowStart)
   }
 
   private async processHistoryBatch(
@@ -1087,8 +1193,7 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
         // Dispatch event to all modules (PDK will pick it up for upload)
         failedStep = 'dispatch'
         console.log('[rex-history] Logging event: rex-history-visit')
-        const visitEvent: HistoryVisitEvent = {
-          name: 'rex-history-visit',
+        const visitPayload: HistoryVisitPayload = {
           url: recordedUrl,
           recorded_url: recordedUrl,
           domain: registeredDomain,
@@ -1097,7 +1202,6 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
           transition_type: visit.transition,
           is_local: visit.isLocal,
           categories: categories,
-          date: visit.visitTime,
 
           // Stable per-visit identifiers (useful for dedup + sequence reconstruction)
           visit_id: visit.visitId,
@@ -1109,7 +1213,7 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
           visit_count: item.visitCount,
           typed_count: item.typedCount
         }
-        dispatchEvent(visitEvent)
+        persistEvent('rex-history-visit', visitPayload, visit.visitTime)
 
         collectedCount++
       }
@@ -1128,7 +1232,7 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
    * has no host or cannot be parsed. Never throws.
    */
   private safeRegisteredDomain(url: string): string {
-    const registeredDomain = listUtils.registeredDomainOf(url)
+    const registeredDomain = registeredDomainOf(url)
 
     if (registeredDomain === '') {
       return 'not available'
@@ -1176,8 +1280,7 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
         errorMessage = error.message
       }
 
-      dispatchEvent({
-        name: 'pdk-app-event',
+      persistEvent('pdk-app-event', {
         event_name: 'rex-history-skipped',
         event_details: {
           domain: item.url ? this.safeRegisteredDomain(item.url) : 'not available',
@@ -1215,12 +1318,19 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
   async categorizeUrl(url: string): Promise<string[]> {
     if (!this.config || !this.config.category_lists) return []
 
+    const lookup = this.categoryLookup
+
+    if (lookup === null) {
+      this.warnMissingCategoryLookup()
+      return []
+    }
+
     // Collect all matches with their pattern types
     const matches: Array<{ category: string; pattern_type: string }> = []
 
     for (const listName of this.config.category_lists) {
       try {
-        const match = await listUtils.matchDomainAgainstList(url, listName)
+        const match = await lookup(url, listName)
         if (match && match.metadata?.category) {
           matches.push({
             category: match.metadata.category as string,
@@ -1256,71 +1366,14 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
     return categories
   }
 
-  async generateTopDomainsList() {
-    if (!this.config) return
+  private warnMissingCategoryLookup(): void {
+    if (this.missingCategoryLookupWarned || this.config?.category_lists.length === 0) return
 
-    console.log('[rex-history] Generating top domains list')
-
-    try {
-      // Get all history
-      const historyItems = await chrome.history.search({
-        text: '',
-        startTime: 0,
-        maxResults: 10000
-      })
-
-      // Count visits per domain
-      const domainCounts = new Map<string, number>()
-
-      for (const item of historyItems) {
-        if (!item.url) continue
-
-        try {
-          const url = new URL(item.url)
-          const hostname = url.hostname
-
-          // Use psl to extract registered domain
-          const parsed = psl.parse(hostname)
-          const domain = (parsed.error === undefined && 'domain' in parsed && parsed.domain) ? parsed.domain : hostname
-
-          // Increment count
-          const currentCount = domainCounts.get(domain) || 0
-          domainCounts.set(domain, currentCount + (item.visitCount || 1))
-        } catch {
-          // Skip invalid URLs
-          continue
-        }
-      }
-
-      // Sort by count and take top N
-      const sortedDomains = Array.from(domainCounts.entries())
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, this.config.top_domains_count)
-
-      // Clear existing list
-      await listUtils.deleteAllEntriesInList(this.config.top_domains_list_name, 'generated')
-
-      // Create new entries
-      const entries = sortedDomains.map(([domain, count]) => ({
-        list_name: this.config!.top_domains_list_name,
-        pattern: domain,
-        pattern_type: 'domain' as const,
-        source: 'generated' as const,
-        metadata: {
-          visit_count: count,
-          generated_at: Date.now()
-        }
-      }))
-
-      await listUtils.bulkCreateListEntries(entries)
-
-      console.log(`[rex-history] Generated top ${sortedDomains.length} domains`)
-    } catch {
-      console.error('[rex-history] Error generating top domains list')
-    }
+    this.missingCategoryLookupWarned = true
+    console.warn('[rex-history] category_lists is configured, but no category lookup is set: visits are recorded without categories. Call setCategoryLookup from the extension service worker.')
   }
 
-  handleMessage(message: { messageType: string; [key: string]: unknown }, sender: chrome.runtime.MessageSender, sendResponse: (response: unknown) => void): boolean {
+  handleMessage(message: REXMessage & { [key: string]: unknown }, sender: chrome.runtime.MessageSender | null, sendResponse: (response: REXMessageResponse) => void): boolean {
     console.log('[rex-history] Received message:', message.messageType)
 
     if (message.messageType === 'triggerHistoryCollection') {
@@ -1333,9 +1386,9 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
       const eager = message.eager !== false
       console.log(`[rex-history] Triggering manual collection (eager=${eager})`)
       this.collectHistory(eager).then(() => {
-        sendResponse({ success: true })
+        sendResponse(successResponse(message.messageType))
       }).catch((error) => {
-        sendResponse({ success: false, error: error.message })
+        sendResponse(errorResponse(message.messageType, error))
       })
       return true
     }
@@ -1370,38 +1423,54 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
         })
         .then(() => this.collectHistory(true))
         .then(() => {
-          sendResponse({ success: true })
+          sendResponse(successResponse(message.messageType))
         })
         .catch((error) => {
-          sendResponse({ success: false, error: error.message })
+          sendResponse(errorResponse(message.messageType, error))
         })
       return true
     }
 
     if (message.messageType === 'getHistoryStatus') {
       console.log('[rex-history] Sending status:', this.status)
-      sendResponse(this.status)
+      const statusResponse: REXHistoryStatusMessageResponse = {
+        messageType: 'getHistoryStatus',
+        handler: MODULE_NAME,
+        outcome: 'success',
+        status: this.status
+      }
+      sendResponse(statusResponse)
       return true
     }
 
     if (message.messageType === 'getOldestHistoryAge') {
       console.log('[rex-history] Searching for oldest history item')
 
+      const sendAge = (ageSeconds: number | null) => {
+        const ageResponse: REXHistoryOldestAgeMessageResponse = {
+          messageType: 'getOldestHistoryAge',
+          handler: MODULE_NAME,
+          outcome: 'success',
+          ageSeconds
+        }
+        sendResponse(ageResponse)
+      }
+
       this.findOldestVisitTime()
         .then((oldestVisitTime) => {
           if (oldestVisitTime === null) {
             console.log('[rex-history] getOldestHistoryAge: no history items found, ageSeconds=null')
-            sendResponse({ ageSeconds: null })
+            sendAge(null)
             return
           }
 
           const ageSeconds = (Date.now() - oldestVisitTime) / 1000
           console.log(`[rex-history] getOldestHistoryAge: oldest visit ${new Date(oldestVisitTime).toISOString()}, ageSeconds=${ageSeconds} (${(ageSeconds / 86400).toFixed(1)} days)`)
-          sendResponse({ ageSeconds })
+          sendAge(ageSeconds)
         })
         .catch((error) => {
           console.warn('[rex-history] getOldestHistoryAge: history search failed, ageSeconds=null:', error)
-          sendResponse({ ageSeconds: null })
+          sendAge(null)
         })
       return true
     }
@@ -1471,5 +1540,13 @@ class HistoryServiceWorkerModule extends REXServiceWorkerModule {
 const plugin = new HistoryServiceWorkerModule()
 
 registerREXModule(plugin)
+
+/**
+ * Turns on category tagging. Without a lookup, visits carry an empty
+ * `categories` list.
+ */
+export function setCategoryLookup(lookup: CategoryLookup, listsLoaded?: ListsLoadedCheck): void {
+  plugin.setCategoryLookup(lookup, listsLoaded)
+}
 
 export default plugin
